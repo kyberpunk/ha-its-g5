@@ -10,7 +10,9 @@ ITS-G5 Explorer receives binary packets through Home Assistant MQTT and preserve
 
 **Desktop map and live packet list**
 
-![ITS-G5 Explorer in Home Assistant with a map of packet observations and a grouped message list](docs/screenshots/desktop-map.png)
+![ITS-G5 Explorer showing packet markers over Prague streets and bridges, with grouped messages below](docs/screenshots/desktop-map.png)
+
+Synthetic packets shown on a map of Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 **Mobile packet inspector**
 

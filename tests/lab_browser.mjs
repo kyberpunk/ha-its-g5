@@ -14,7 +14,7 @@ const session = JSON.parse(execFileSync("docker", [
   "exec", "-T", "ha", "cat", "/config/.its_g5_lab_session.json",
 ], { cwd: root, encoding: "utf8" }));
 
-const output = process.env.ITS_G5_SCREENSHOTS ?? new URL("../docs/screenshots/", import.meta.url);
+const output = process.env.ITS_G5_SCREENSHOTS ?? new URL("../frontend/test-results/lab/", import.meta.url);
 await mkdir(output, { recursive: true });
 const out = (name) => typeof output === "string" ? `${output}/${name}` : new URL(name, output).pathname;
 const browser = await chromium.launch({

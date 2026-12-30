@@ -35,6 +35,8 @@ node tests/lab_browser.mjs
 
 Playwright also accepts a locally installed Chromium via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The browser case opens the desktop sidebar, visits its four tabs, opens a signed packet from a portrait deep link and compares its downloaded bytes to the MQTT sample.
 
+Browser test captures go to `frontend/test-results/lab/` by default. The documentation’s desktop capture shows synthetic packets over a rendered Prague street map. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
 [Desktop map](docs/screenshots/desktop-map.png) · [Mobile packet inspector](docs/screenshots/mobile-packet.png)
 
 ## Environments exercised
