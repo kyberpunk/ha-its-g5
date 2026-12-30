@@ -85,6 +85,8 @@ Select any packet to see its available protocol tree and download its original b
 
 Explorer shows OpenStreetMap streets by default using the same tile service as Home Assistant’s Map dashboard. Home Assistant fetches the raster tiles through its built-in proxy, so there’s no provider account or API key to configure. [Home Assistant Map tiles](https://www.home-assistant.io/integrations/map_tiles/)
 
+The map opens near your device if the browser has already granted location access. Otherwise, it starts at your configured Home Assistant location or at Prague if those coordinates are unavailable. Use **My location** to request browser access or recenter, and **Fit points** to show the packet positions matching your filters. Explorer uses browser location to center the view and does not record it in the packet archive. [Home Assistant location settings](https://www.home-assistant.io/docs/configuration/basic/)
+
 In **Settings → Map tiles**, choose **Coordinate grid** to turn off tile requests or **Custom tiles** to use an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` with the provider’s required attribution. Your browser contacts a custom tile provider directly.
 
 Manual Send invokes an existing authorized Home Assistant notification target. Automatic rules are off initially and use both rule and destination cooldowns. Automatic alerts apply to recent live packets after their first decode attempt. Lab traffic under `lab/` is excluded. Sending reports whether Home Assistant completed the call. The packet preview excludes payload and position. Only explicitly configured existing Companion actions are offered alongside available notify entities and the local persistent notification destination.

@@ -4,7 +4,9 @@ import { t } from './strings';
 
 const MAX_LAT = 85.05112878;
 const TILE_SIZE = 256;
+const WORLD_METRES = 40075017;
 const HA_TILE_URL = '/api/map_tiles/raster/{z}/{x}/{y}.png';
+const FALLBACK_VIEW = { latitude: 50.0755, longitude: 14.4378, zoom: 12 };
 
 interface MapTile {
   image: HTMLImageElement;
@@ -51,6 +53,14 @@ function creditLink(text: string, href: string): HTMLAnchorElement {
   return link;
 }
 
+function devicePosition(): Promise<GeolocationCoordinates | undefined> {
+  if (!window.isSecureContext || !navigator.geolocation) return Promise.resolve(undefined);
+  return new Promise<GeolocationCoordinates | undefined>(resolve => {
+    navigator.geolocation.getCurrentPosition(position => resolve(position.coords), () => resolve(undefined),
+      { maximumAge: 60_000, timeout: 5_000 });
+  }).catch(() => undefined);
+}
+
 export class TrafficMap {
   readonly root = element('section', { className: 'traffic-map' });
   private readonly stage = element('div', { className: 'map-stage' });
@@ -58,16 +68,21 @@ export class TrafficMap {
   private readonly markerLayer = element('div', { className: 'map-markers' });
   private readonly credit = element('div', { className: 'map-credit' });
   private readonly mapMessage = element('div', { className: 'map-message' });
+  private readonly locateButton = button(t('myLocation'), () => { void this.locate(); });
   private readonly watcher = new ResizeObserver(() => this.draw());
   private readonly tiles = new Map<string, MapTile>();
   private points: Observation[] = [];
-  private center: [number, number] = [0.5, 0.5];
-  private zoom = 1;
+  private center = world(FALLBACK_VIEW.latitude, FALLBACK_VIEW.longitude);
+  private zoom = FALLBACK_VIEW.zoom;
+  private homeView?: typeof FALLBACK_VIEW;
+  private viewRevision = 0;
+  private checkedLocationPermission = false;
+  private locationNotice = '';
   private tileUrl = '';
   private tileAttribution = t('offlineMap');
   private clustered = false;
   private truncated = false;
-  private hasFit = false;
+  private fitPending = false;
   private drag?: { x: number; y: number; center: [number, number] };
 
   constructor(private readonly viewportChanged: () => void, private readonly chosen: (points: Observation[]) => void,
@@ -81,12 +96,17 @@ export class TrafficMap {
     zoomIn.setAttribute('aria-label', t('zoomIn'));
     const zoomOut = button('−', () => this.shiftZoom(-1));
     zoomOut.setAttribute('aria-label', t('zoomOut'));
-    controls.append(zoomIn, zoomOut, button(t('fit'), () => this.fit(this.points)));
+    controls.append(zoomIn, zoomOut, this.locateButton, button(t('fit'), () => {
+      this.fitNextResult();
+      this.viewportChanged();
+    }));
+    this.mapMessage.setAttribute('role', 'status');
     this.credit.textContent = this.tileAttribution;
     this.stage.append(this.tileLayer, this.markerLayer, controls, this.mapMessage, this.credit);
     this.root.append(this.stage);
     this.stage.addEventListener('pointerdown', event => {
       if ((event.target as HTMLElement).closest('button, a') || event.button !== 0) return;
+      this.startNavigation();
       this.drag = { x: event.clientX, y: event.clientY, center: [...this.center] };
       this.stage.setPointerCapture(event.pointerId);
     });
@@ -110,6 +130,7 @@ export class TrafficMap {
       const axes: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       if (Object.hasOwn(axes, event.key)) {
         event.preventDefault();
+        this.startNavigation();
         const [x, y] = axes[event.key];
         this.center = [clamp(this.center[0] + x * 80 / this.scale, 0, 1), clamp(this.center[1] + y * 80 / this.scale, 0, 1)];
         this.changed();
@@ -120,7 +141,16 @@ export class TrafficMap {
     });
   }
 
-  mount(): void { this.watcher.observe(this.stage); }
+  mount(): void {
+    this.watcher.observe(this.stage);
+    if (this.checkedLocationPermission || !this.stage.isConnected) return;
+    this.checkedLocationPermission = true;
+    if (window.isSecureContext && navigator.permissions && navigator.geolocation) {
+      void navigator.permissions.query({ name: 'geolocation' }).then(permission => {
+        if (permission.state === 'granted' && this.viewRevision === 0 && this.stage.isConnected) return this.locate(true);
+      }).catch(() => undefined);
+    }
+  }
   unmount(): void {
     this.watcher.disconnect();
     this.removeTiles();
@@ -130,16 +160,58 @@ export class TrafficMap {
     this.points = points.filter(point => Number.isFinite(point.latitude) && Number.isFinite(point.longitude));
     this.clustered = clustered;
     this.truncated = truncated;
-    if (!this.hasFit && this.points.length) {
-      this.hasFit = true;
+    const fit = this.fitPending;
+    this.fitPending = false;
+    if (fit && this.points.length) {
       this.fit(this.points);
     } else this.draw();
   }
 
-  resetFit(): void {
-    this.hasFit = false;
-    this.center = [0.5, 0.5];
-    this.zoom = 1;
+  fitNextResult(): void {
+    this.startNavigation();
+    this.fitPending = true;
+  }
+
+  setHome(latitude?: number, longitude?: number): void {
+    // Home Assistant uses (0, 0) until a location is configured.
+    if (latitude == null || longitude == null || !Number.isFinite(latitude) || !Number.isFinite(longitude)
+      || (latitude === 0 && longitude === 0) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return;
+    if (latitude === this.homeView?.latitude && longitude === this.homeView.longitude) return;
+    this.homeView = { latitude, longitude, zoom: FALLBACK_VIEW.zoom };
+    if (this.viewRevision === 0) this.showView(this.homeView);
+  }
+
+  private startNavigation(): void {
+    this.viewRevision++;
+    this.fitPending = false;
+    this.locationNotice = '';
+  }
+
+  private showView({ latitude, longitude, zoom }: typeof FALLBACK_VIEW): void {
+    this.center = world(latitude, longitude);
+    this.zoom = zoom;
+    this.changed();
+  }
+
+  private async locate(automatic = false): Promise<void> {
+    if (this.locateButton.disabled) return;
+    if (!automatic) this.startNavigation();
+    const revision = this.viewRevision;
+    this.locateButton.disabled = true;
+    const position = await devicePosition();
+    this.locateButton.disabled = false;
+    if (revision !== this.viewRevision || !this.stage.isConnected) return;
+    if (position) {
+      const { latitude, longitude, accuracy } = position;
+      const metres = WORLD_METRES * Math.cos(clamp(latitude, -MAX_LAT, MAX_LAT) * Math.PI / 180);
+      const span = Math.max(100, Math.min(this.stage.clientWidth, this.stage.clientHeight));
+      const zoom = clamp(Math.floor(Math.log2(metres * span / (TILE_SIZE * 3 * Math.max(accuracy, 1)))), 7, 14);
+      this.startNavigation();
+      this.showView({ latitude, longitude, zoom });
+    } else if (!automatic) {
+      this.locationNotice = t(this.homeView ? 'locationHome' : 'locationFallback');
+      this.showView(this.homeView ?? FALLBACK_VIEW);
+    }
   }
 
   configure(settings: Settings): void {
@@ -152,6 +224,7 @@ export class TrafficMap {
     if (template !== this.tileUrl) this.removeTiles();
     this.tileUrl = template;
     this.tileAttribution = attribution;
+    this.tileLayer.classList.toggle('default-tiles', useDefault);
     if (useDefault) {
       this.credit.replaceChildren(
         creditLink(attribution, 'https://www.openstreetmap.org/copyright'),
@@ -162,7 +235,7 @@ export class TrafficMap {
   }
 
   bounds(): Bounds | undefined {
-    if (!this.hasFit || !this.stage.clientWidth) return undefined;
+    if (this.fitPending || !this.stage.clientWidth) return undefined;
     const [left, top] = this.origin();
     const [west, north] = degrees(left / this.scale, top / this.scale);
     const [east, south] = degrees((left + this.stage.clientWidth) / this.scale, (top + this.stage.clientHeight) / this.scale);
@@ -190,6 +263,7 @@ export class TrafficMap {
   }
 
   private shiftZoom(step: number): void {
+    this.startNavigation();
     this.zoom = clamp(this.zoom + step, 0, 19);
     this.changed();
   }
@@ -200,7 +274,7 @@ export class TrafficMap {
   }
 
   private createTile(url: string): MapTile {
-    const image = element('img');
+    const image = element('img', { className: 'tile-loading' });
     image.alt = '';
     image.draggable = false;
     image.referrerPolicy = 'no-referrer';
@@ -211,6 +285,7 @@ export class TrafficMap {
       image.hidden = true;
       this.drawMessages();
     };
+    image.addEventListener('load', () => image.classList.remove('tile-loading'), { once: true });
     image.addEventListener('error', fail);
     this.tiles.set(url, tile);
     this.tileLayer.append(image);
@@ -256,12 +331,14 @@ export class TrafficMap {
   }
 
   private drawMessages(): void {
-    this.mapMessage.textContent = [
+    const message = [
+      this.locationNotice,
       this.points.length ? '' : t('noPositions'),
       this.truncated ? t('limited') : '',
       [...this.tiles.values()].some(tile => tile.failed) ? t('tileError') : '',
     ].filter(Boolean).join(' ');
-    this.mapMessage.hidden = !this.mapMessage.textContent;
+    if (message !== this.mapMessage.textContent) this.mapMessage.textContent = message;
+    this.mapMessage.hidden = !message;
   }
 
   private draw(): void {

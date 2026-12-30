@@ -27,6 +27,8 @@ const packet = {
 };
 const positionless = { ...packet, id: '2', message_type: 'Unknown', station_id: null, summary: 'Positionless packet', locations: [] };
 const group = { ...packet, count: 2, first_received_us: packet.received_us - 100, last_received_us: packet.received_us };
+const home = { latitude: 47.37, longitude: 8.54 };
+const device = { latitude: 48.21, longitude: 16.37, accuracy: 20 };
 const tileImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64');
 
 function fixture(req, res) {
@@ -50,12 +52,15 @@ import '/panel.js';
 const packet = ${JSON.stringify(packet)};
 const group = ${JSON.stringify(group)};
 const positionless = ${JSON.stringify(positionless)};
+const home = ${JSON.stringify(home)};
+const scenario = new URLSearchParams(location.search);
 window.requests = [];
 let invalidate;
 window.invalidate = kind => invalidate?.({ kind });
 const status = { recording: true, storage_bytes: 4096, free_bytes: 102400, receivers: [{ id: 'test-receiver', name: 'Lab' }], settings: { receiver_names: { 'test-receiver': 'Lab' }, retention_days: 30, reserve_mb: 50 } };
-document.querySelector('its-g5-panel').hass = {
-  language: 'en', config: { time_zone: 'Europe/Prague' },
+const hass = {
+  language: 'en', config: { time_zone: 'Europe/Prague',
+    ...(scenario.has('home') ? home : { config_source: 'default', latitude: 0, longitude: 0 }) },
   fetchWithAuth(path, options) { return fetch(path, { ...options, headers: { Authorization: 'Bearer fixture' } }); },
   connection: { async subscribeMessage(callback) { invalidate = callback; return () => { invalidate = undefined; }; } },
   async callWS(request) {
@@ -64,6 +69,10 @@ document.querySelector('its-g5-panel').hass = {
       case 'its_g5/status': return status;
       case 'its_g5/map': {
         const observation = { ...packet.locations[0], packet_id: packet.id, received_us: packet.received_us, receiver: packet.receiver, message_type: packet.message_type, station_id: packet.station_id };
+        if (request.bounds) {
+          const [west, south, east, north] = request.bounds;
+          if (observation.latitude < south || observation.latitude > north || observation.longitude < west || observation.longitude > east) return { items: [] };
+        }
         return { items: [observation, { ...observation, packet_id: '3', message_type: 'MAPEM', role: 'intersection' }] };
       }
       case 'its_g5/groups': return { items: [group, positionless] };
@@ -79,6 +88,8 @@ document.querySelector('its-g5-panel').hass = {
     }
   },
 };
+document.querySelector('its-g5-panel').hass = hass;
+window.setThemeMode = darkMode => { document.querySelector('its-g5-panel').hass = { ...hass, themes: { darkMode } }; };
 </script>`);
 }
 
@@ -200,6 +211,65 @@ test('default tiles use the Home Assistant proxy and the grid disables tile requ
     assert.equal((await customRequest).headers().authorization, undefined);
     await page.locator('.map-credit').getByText('Custom tile credit').waitFor();
     assert.equal(tileRequests.length, oldRequestCount);
+    await page.close();
+  });
+});
+
+async function waitForLocalMap(page, { latitude, longitude }, maxWidth) {
+  await page.waitForFunction(({ latitude, longitude, maxWidth }) => window.requests.some(request => {
+    if (request.type !== 'its_g5/map' || !request.bounds) return false;
+    const [west, south, east, north] = request.bounds;
+    return west < longitude && longitude < east && south < latitude && latitude < north && east - west < maxWidth;
+  }), { latitude, longitude, maxWidth });
+}
+
+test('default view uses Home Assistant or Prague when device location is blocked and still fits filtered points', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.addInitScript(() => {
+      window.locationRequests = 0;
+      navigator.geolocation.getCurrentPosition = (_success, error) => {
+        window.locationRequests++;
+        error({ code: 1 });
+      };
+    });
+    await page.goto(url + '?home');
+    await waitForLocalMap(page, home, 0.5);
+    assert.equal(await page.evaluate(() => window.locationRequests), 0);
+    await page.getByRole('button', { name: 'My location' }).click();
+    await page.getByText('Device location unavailable. Showing your Home Assistant location.', { exact: false }).waitFor();
+    assert.equal(await page.evaluate(() => window.locationRequests), 1);
+    await page.getByRole('button', { name: 'Fit points' }).click();
+    await page.getByRole('button', { name: '2 observations', exact: true }).waitFor();
+    assert.ok((await page.evaluate(() => window.requests)).some(request => request.type === 'its_g5/map' && !request.bounds));
+
+    await page.goto(url);
+    await waitForLocalMap(page, { latitude: 50.0755, longitude: 14.4378 }, 0.5);
+    await page.getByRole('button', { name: 'My location' }).click();
+    await page.getByText('Device location unavailable. Showing Prague as the default view.', { exact: false }).waitFor();
+    await page.close();
+  });
+});
+
+test('granted device location takes precedence and the Home Assistant theme controls colors', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, geolocation: device,
+      permissions: ['geolocation'], colorScheme: 'light' });
+    await page.goto(url + '?home');
+    await waitForLocalMap(page, device, 0.14);
+    assert.equal(await page.getByRole('button', { name: '2 observations', exact: true }).count(), 0);
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--ha-color-fill-primary-loud-resting', '#7446a7');
+      document.documentElement.style.setProperty('--app-header-background-color', '#302941');
+      window.setThemeMode(true);
+    });
+    const tiles = page.locator('.default-tiles');
+    assert.match(await tiles.evaluate(layer => getComputedStyle(layer).filter), /invert/);
+    assert.equal(await page.getByRole('button', { name: 'Apply filters' }).evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(116, 70, 167)');
+    assert.equal(await page.locator('its-g5-panel header').evaluate(header => getComputedStyle(header).backgroundColor), 'rgb(48, 41, 65)');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => window.setThemeMode(false));
+    assert.equal(await tiles.evaluate(layer => getComputedStyle(layer).filter), 'none');
     await page.close();
   });
 });

@@ -10,6 +10,8 @@ export const en = {
   unsigned: 'Unsigned', indeterminate: 'Indeterminate', unsupported: 'Unsupported',
   pending: 'Pending', complete: 'Complete', partial: 'Partial', malformed: 'Malformed',
   latest: 'Latest positions', observations: 'Cluster observations', fit: 'Fit points',
+  myLocation: 'My location', locationHome: 'Device location unavailable. Showing your Home Assistant location.',
+  locationFallback: 'Device location unavailable. Showing Prague as the default view.',
   zoomIn: 'Zoom in', zoomOut: 'Zoom out', mapLabel: 'Packet observations map',
   tileError: 'Some map tiles could not be loaded.', limited: 'More observations are available. Zoom in to narrow the results.',
   noPositions: 'No positions in this view. Packets without positions are available in the list.',

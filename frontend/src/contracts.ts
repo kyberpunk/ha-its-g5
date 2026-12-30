@@ -128,7 +128,8 @@ export interface Destination { id: string; name?: string }
 
 export interface Hass {
   language?: string;
-  config?: { time_zone?: string };
+  config?: { time_zone?: string; latitude?: number; longitude?: number };
+  themes?: { darkMode: boolean };
   callWS<T>(request: Record<string, unknown>): Promise<T>;
   fetchWithAuth(path: string, init?: RequestInit): Promise<Response>;
   connection?: {

@@ -102,6 +102,12 @@ class ItsG5Panel extends HTMLElement {
     const first = !this.hassState;
     const changed = this.hassState?.connection !== hass.connection;
     this.hassState = hass;
+    this.map.setHome(hass.config?.latitude, hass.config?.longitude);
+    const themeMode = hass.themes == null ? null : hass.themes.darkMode ? 'dark' : 'light';
+    if (themeMode !== this.getAttribute('theme-mode')) {
+      if (themeMode) this.setAttribute('theme-mode', themeMode);
+      else this.removeAttribute('theme-mode');
+    }
     if (changed) this.stopSubscription();
     if (first || changed) this.visibilityChanged();
   }
@@ -301,7 +307,7 @@ class ItsG5Panel extends HTMLElement {
         this.customStart = start.value;
         this.customEnd = end.value;
         this.filters = values;
-        this.map.resetFit();
+        this.map.fitNextResult();
         this.mapChoices.replaceChildren();
         info.textContent = '';
         void this.reload();
@@ -315,7 +321,7 @@ class ItsG5Panel extends HTMLElement {
     this.range = 'live';
     this.customStart = '';
     this.customEnd = '';
-    this.map.resetFit();
+    this.map.fitNextResult();
     this.buildFilters();
     void this.reload();
   }
@@ -402,6 +408,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private scheduleMap(): void {
+    this.mapSequence++;
     clearTimeout(this.mapTimer);
     this.mapTimer = window.setTimeout(() => {
       this.mapTimer = undefined;
@@ -499,7 +506,7 @@ class ItsG5Panel extends HTMLElement {
   private stationRow(row: Station): HTMLElement {
     const filter = (tab: 'messages' | 'map') => {
       this.filters = { start_us: this.filters.start_us, end_us: this.filters.end_us, station_id: row.station_id ?? undefined, receiver: row.receiver };
-      this.map.resetFit();
+      this.map.fitNextResult();
       this.switchTab(tab);
     };
     return element('article', { className: 'station-row' }, element('div', {},
