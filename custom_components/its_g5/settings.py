@@ -82,6 +82,8 @@ def normalize_settings(current: dict, changes: dict) -> dict:
     retention = settings["retention_days"]
     settings["retention_days"] = None if retention is None else _integer(retention, 1, 36500)
     settings["reserve_mb"] = _integer(settings["reserve_mb"], 1, 1048576)
+    if type(settings["use_default_tiles"]) is not bool:
+        raise ValueError("invalid_tiles")
     tile = _string(settings["tile_url"], 500, True)
     attribution = _string(settings["tile_attribution"], 300, True)
     if tile:

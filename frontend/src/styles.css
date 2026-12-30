@@ -79,6 +79,7 @@ summary { padding:7px 0; color:var(--text); cursor:pointer; font-weight:650; }
 .map-controls button { min-height:34px; box-shadow:0 1px 5px #182f3435; }
 .map-credit,.map-message { position:absolute; max-width:calc(100% - 86px); font-size:.77rem; background:var(--surface); padding:3px 7px; border:1px solid var(--line); border-radius:5px; }
 .map-credit { bottom:7px; right:7px; text-align:right; }
+.map-credit a { color:var(--text); }
 .map-message { top:10px; left:10px; }
 .marker { pointer-events:auto; position:absolute; z-index:1; display:grid; place-items:center; transform:translate(-50%,-50%); width:35px; height:35px; min-height:0; padding:0; border-radius:50%; border:1px solid var(--line); box-shadow:0 2px 6px #12282e55; font-size:1.2rem; }
 .marker:hover,.marker:focus-visible { z-index:2; }

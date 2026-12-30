@@ -121,13 +121,20 @@ function receivers(status: Status, settings: Settings, actions: Actions): HTMLEl
 }
 
 function tiles(settings: Settings, actions: Actions): HTMLElement {
+  const source = select([['default', t('defaultTiles')], ['custom', t('customTiles')], ['grid', t('offlineMap')]],
+    settings.tile_url ? 'custom' : settings.use_default_tiles === false ? 'grid' : 'default');
   const url = input('text', settings.tile_url ?? '', { maxlength: '500', placeholder: t('tileExample'), spellcheck: 'false' });
   const credit = input('text', settings.tile_attribution ?? '', { maxlength: '300' });
-  const form = element('form', {}, element('p', { text: t('tilePrivacy') }), element('div', { className: 'form-grid' }, labeled(t('tileUrl'), url), labeled(t('tileCredit'), credit)));
+  const custom = element('div', { className: 'form-grid' }, labeled(t('tileUrl'), url), labeled(t('tileCredit'), credit));
+  const update = () => { custom.hidden = source.value !== 'custom'; };
+  source.addEventListener('change', update);
+  update();
+  const form = element('form', {}, element('p', { text: t('tilePrivacy') }), labeled(t('tileSource'), source), custom);
   formAction(form, t('save'), async () => {
-    const template = url.value.trim(), attribution = credit.value.trim();
-    if ((template && (!tileTemplate(template) || !attribution)) || (!template && attribution)) throw Error(t('tileRequirements'));
-    await actions.configure({ tile_url: template, tile_attribution: attribution });
+    const template = source.value === 'custom' ? url.value.trim() : '';
+    const attribution = source.value === 'custom' ? credit.value.trim() : '';
+    if (source.value === 'custom' && (!tileTemplate(template) || !attribution)) throw Error(t('tileRequirements'));
+    await actions.configure({ use_default_tiles: source.value === 'default', tile_url: template, tile_attribution: attribution });
     return t('saved');
   });
   return title('tileSettings', form);

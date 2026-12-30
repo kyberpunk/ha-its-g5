@@ -96,6 +96,7 @@ export interface Rule {
 export interface Settings {
   retention_days?: number | null;
   reserve_mb?: number;
+  use_default_tiles?: boolean;
   tile_url?: string;
   tile_attribution?: string;
   receiver_names?: Record<string, string>;
@@ -129,6 +130,7 @@ export interface Hass {
   language?: string;
   config?: { time_zone?: string };
   callWS<T>(request: Record<string, unknown>): Promise<T>;
+  fetchWithAuth(path: string, init?: RequestInit): Promise<Response>;
   connection?: {
     subscribeMessage(callback: (event: { kind?: string }) => void, request: Record<string, unknown>): Promise<() => Promise<void> | void>;
   };

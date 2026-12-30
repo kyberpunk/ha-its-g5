@@ -12,6 +12,7 @@ DEFAULTS = {
     "receiver_names": {},
     "retention_days": 30,
     "reserve_mb": 256,
+    "use_default_tiles": True,
     "tile_url": "",
     "tile_attribution": "",
     "notify_rules": [],

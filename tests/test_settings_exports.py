@@ -33,6 +33,16 @@ def test_retention_and_tile_settings():
         normalize_settings(settings, {"tile_attribution": ""})
 
 
+def test_builtin_tiles_default_and_grid_preference():
+    legacy = {"tile_url": "", "tile_attribution": ""}
+    assert normalize_settings({}, {})["use_default_tiles"] is True
+    assert normalize_settings(legacy, {})["use_default_tiles"] is True
+    grid = normalize_settings(legacy, {"use_default_tiles": False})
+    assert normalize_settings(grid, {"retention_days": 10})["use_default_tiles"] is False
+    with pytest.raises(ValueError, match="invalid_tiles"):
+        normalize_settings(grid, {"use_default_tiles": "false"})
+
+
 def test_pcap_preserves_slice_and_reception_time():
     record = {
         "payload": b"metadata\x00\x01\x02suffix", "link_type": 105,

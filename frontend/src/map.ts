@@ -4,6 +4,14 @@ import { t } from './strings';
 
 const MAX_LAT = 85.05112878;
 const TILE_SIZE = 256;
+const HA_TILE_URL = '/api/map_tiles/raster/{z}/{x}/{y}.png';
+
+interface MapTile {
+  image: HTMLImageElement;
+  request?: AbortController;
+  objectUrl?: string;
+  failed?: boolean;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -35,6 +43,14 @@ function markerKind(point: Observation): 'derived' | 'event' | 'infrastructure' 
   return 'station';
 }
 
+function creditLink(text: string, href: string): HTMLAnchorElement {
+  const link = element('a', { text });
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
 export class TrafficMap {
   readonly root = element('section', { className: 'traffic-map' });
   private readonly stage = element('div', { className: 'map-stage' });
@@ -43,19 +59,19 @@ export class TrafficMap {
   private readonly credit = element('div', { className: 'map-credit' });
   private readonly mapMessage = element('div', { className: 'map-message' });
   private readonly watcher = new ResizeObserver(() => this.draw());
-  private readonly tiles = new Map<string, HTMLImageElement>();
+  private readonly tiles = new Map<string, MapTile>();
   private points: Observation[] = [];
   private center: [number, number] = [0.5, 0.5];
   private zoom = 1;
   private tileUrl = '';
-  private tileAttribution = '';
-  private tileError = false;
+  private tileAttribution = t('offlineMap');
   private clustered = false;
   private truncated = false;
   private hasFit = false;
   private drag?: { x: number; y: number; center: [number, number] };
 
-  constructor(private readonly viewportChanged: () => void, private readonly chosen: (points: Observation[]) => void) {
+  constructor(private readonly viewportChanged: () => void, private readonly chosen: (points: Observation[]) => void,
+    private readonly fetchTile: (path: string, signal: AbortSignal) => Promise<Response>) {
     this.stage.tabIndex = 0;
     this.stage.setAttribute('role', 'region');
     this.stage.setAttribute('aria-label', t('mapLabel'));
@@ -66,10 +82,11 @@ export class TrafficMap {
     const zoomOut = button('−', () => this.shiftZoom(-1));
     zoomOut.setAttribute('aria-label', t('zoomOut'));
     controls.append(zoomIn, zoomOut, button(t('fit'), () => this.fit(this.points)));
+    this.credit.textContent = this.tileAttribution;
     this.stage.append(this.tileLayer, this.markerLayer, controls, this.mapMessage, this.credit);
     this.root.append(this.stage);
     this.stage.addEventListener('pointerdown', event => {
-      if ((event.target as HTMLElement).closest('button') || event.button !== 0) return;
+      if ((event.target as HTMLElement).closest('button, a') || event.button !== 0) return;
       this.drag = { x: event.clientX, y: event.clientY, center: [...this.center] };
       this.stage.setPointerCapture(event.pointerId);
     });
@@ -104,7 +121,10 @@ export class TrafficMap {
   }
 
   mount(): void { this.watcher.observe(this.stage); }
-  unmount(): void { this.watcher.disconnect(); }
+  unmount(): void {
+    this.watcher.disconnect();
+    this.removeTiles();
+  }
 
   update(points: Observation[], clustered: boolean, truncated: boolean): void {
     this.points = points.filter(point => Number.isFinite(point.latitude) && Number.isFinite(point.longitude));
@@ -123,11 +143,21 @@ export class TrafficMap {
   }
 
   configure(settings: Settings): void {
-    const template = settings.tile_url && tileTemplate(settings.tile_url) ? settings.tile_url : '';
-    if (template === this.tileUrl && settings.tile_attribution === this.tileAttribution) return;
+    const { tile_url: url = '', tile_attribution: credit = '' } = settings;
+    const useDefault = !url && settings.use_default_tiles !== false;
+    const custom = credit && tileTemplate(url);
+    const template = useDefault ? HA_TILE_URL : custom ? url : '';
+    const attribution = useDefault ? t('osmAttribution') : custom ? credit : t('offlineMap');
+    if (template === this.tileUrl && attribution === this.tileAttribution) return;
+    if (template !== this.tileUrl) this.removeTiles();
     this.tileUrl = template;
-    this.tileAttribution = settings.tile_attribution || '';
-    this.tileError = false;
+    this.tileAttribution = attribution;
+    if (useDefault) {
+      this.credit.replaceChildren(
+        creditLink(attribution, 'https://www.openstreetmap.org/copyright'),
+        ' · ', creditLink(t('reportMapIssue'), 'https://www.openstreetmap.org/fixthemap'),
+      );
+    } else this.credit.textContent = attribution;
     this.draw();
   }
 
@@ -169,42 +199,67 @@ export class TrafficMap {
     this.viewportChanged();
   }
 
+  private createTile(url: string): MapTile {
+    const image = element('img');
+    image.alt = '';
+    image.draggable = false;
+    image.referrerPolicy = 'no-referrer';
+    const tile: MapTile = { image };
+    const fail = () => {
+      if (this.tiles.get(url) !== tile) return;
+      tile.failed = true;
+      image.hidden = true;
+      this.drawMessages();
+    };
+    image.addEventListener('error', fail);
+    this.tiles.set(url, tile);
+    this.tileLayer.append(image);
+    if (this.tileUrl === HA_TILE_URL) {
+      const request = new AbortController();
+      tile.request = request;
+      void this.fetchTile(url, request.signal).then(response => {
+        if (!response.ok) throw Error(t('tileError'));
+        return response.blob();
+      }).then(blob => {
+        if (request.signal.aborted) return;
+        tile.objectUrl = URL.createObjectURL(blob);
+        image.src = tile.objectUrl;
+      }).catch(fail);
+    } else image.src = url;
+    return tile;
+  }
+
+  private removeTiles(visible: ReadonlySet<string> = new Set()): void {
+    for (const [url, tile] of this.tiles) {
+      if (visible.has(url)) continue;
+      this.tiles.delete(url);
+      tile.request?.abort();
+      tile.image.remove();
+      if (tile.objectUrl) URL.revokeObjectURL(tile.objectUrl);
+    }
+  }
+
   private drawTiles(left: number, top: number, width: number, height: number): void {
     const visible = new Set<string>();
-    if (this.tileUrl && this.tileAttribution) {
+    if (this.tileUrl) {
       const count = 2 ** this.zoom;
       for (let x = Math.max(0, Math.floor(left / TILE_SIZE)); x < Math.min(count, Math.ceil((left + width) / TILE_SIZE)); x++) {
         for (let y = Math.max(0, Math.floor(top / TILE_SIZE)); y < Math.min(count, Math.ceil((top + height) / TILE_SIZE)); y++) {
           const url = this.tileUrl.replaceAll('{z}', String(this.zoom)).replaceAll('{x}', String(x)).replaceAll('{y}', String(y));
           visible.add(url);
-          let tile = this.tiles.get(url);
-          if (!tile) {
-            tile = element('img');
-            tile.alt = '';
-            tile.draggable = false;
-            tile.referrerPolicy = 'no-referrer';
-            tile.addEventListener('error', () => { this.tileError = true; this.drawMessages(); });
-            tile.src = url;
-            this.tiles.set(url, tile);
-            this.tileLayer.append(tile);
-          }
-          tile.style.transform = `translate(${x * TILE_SIZE - left}px,${y * TILE_SIZE - top}px)`;
+          const tile = this.tiles.get(url) ?? this.createTile(url);
+          tile.image.style.transform = `translate(${x * TILE_SIZE - left}px,${y * TILE_SIZE - top}px)`;
         }
       }
     }
-    for (const [url, tile] of this.tiles) {
-      if (visible.has(url)) continue;
-      tile.remove();
-      this.tiles.delete(url);
-    }
+    this.removeTiles(visible);
   }
 
   private drawMessages(): void {
-    this.credit.textContent = this.tileUrl && this.tileAttribution ? this.tileAttribution : t('offlineMap');
     this.mapMessage.textContent = [
       this.points.length ? '' : t('noPositions'),
       this.truncated ? t('limited') : '',
-      this.tileError ? t('tileError') : '',
+      [...this.tiles.values()].some(tile => tile.failed) ? t('tileError') : '',
     ].filter(Boolean).join(' ');
     this.mapMessage.hidden = !this.mapMessage.textContent;
   }

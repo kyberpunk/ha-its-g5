@@ -27,6 +27,7 @@ const packet = {
 };
 const positionless = { ...packet, id: '2', message_type: 'Unknown', station_id: null, summary: 'Positionless packet', locations: [] };
 const group = { ...packet, count: 2, first_received_us: packet.received_us - 100, last_received_us: packet.received_us };
+const tileImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64');
 
 function fixture(req, res) {
   const path = new URL(req.url, 'http://localhost').pathname;
@@ -36,6 +37,12 @@ function fixture(req, res) {
     return;
   }
   if (path === '/original') { res.end(Buffer.from([0, 1, 0, 255])); return; }
+  if (path.startsWith('/api/map_tiles/raster/')) {
+    assert.equal(req.headers.authorization, 'Bearer fixture');
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    res.end(tileImage);
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html' });
   res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0}</style>
 <its-g5-panel></its-g5-panel><script type="module">
@@ -49,6 +56,7 @@ window.invalidate = kind => invalidate?.({ kind });
 const status = { recording: true, storage_bytes: 4096, free_bytes: 102400, receivers: [{ id: 'test-receiver', name: 'Lab' }], settings: { receiver_names: { 'test-receiver': 'Lab' }, retention_days: 30, reserve_mb: 50 } };
 document.querySelector('its-g5-panel').hass = {
   language: 'en', config: { time_zone: 'Europe/Prague' },
+  fetchWithAuth(path, options) { return fetch(path, { ...options, headers: { Authorization: 'Bearer fixture' } }); },
   connection: { async subscribeMessage(callback) { invalidate = callback; return () => { invalidate = undefined; }; } },
   async callWS(request) {
     window.requests.push(request);
@@ -145,6 +153,53 @@ test('desktop filters, grouped expansion, stations, and settings', async () => {
     await page.getByRole('button', { name: 'Save settings' }).first().click();
     await page.getByText('Settings saved.', { exact: true }).waitFor();
     assert.ok((await page.evaluate(() => window.requests)).some(request => request.type === 'its_g5/configure' && request.settings.retention_days === 10));
+    await page.close();
+  });
+});
+
+test('default tiles use the Home Assistant proxy and the grid disables tile requests', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage();
+    const tileRequests = [];
+    page.on('request', request => {
+      if (request.url().includes('/api/map_tiles/raster/')) tileRequests.push(request.url());
+    });
+    const nav = page.getByRole('navigation');
+    const tiles = page.locator('.map-tiles img');
+    const openTileSettings = async () => {
+      await nav.getByRole('button', { name: 'Settings' }).click();
+      return page.locator('.settings-card').filter({ has: page.getByRole('heading', { name: 'Map tiles' }) });
+    };
+    await page.goto(url);
+    await page.getByRole('link', { name: '© OpenStreetMap contributors' }).waitFor();
+    await page.waitForFunction(() => Array.from(document.querySelector('its-g5-panel').shadowRoot.querySelectorAll('.map-tiles img')).some(image => image.naturalWidth > 0));
+    assert.ok(tileRequests.length > 0);
+
+    let settings = await openTileSettings();
+    const source = settings.getByLabel('Map source');
+    assert.equal(await source.inputValue(), 'default');
+    await source.selectOption('grid');
+    await settings.getByRole('button', { name: 'Save settings' }).click();
+    await settings.getByText('Settings saved.').waitFor();
+    const oldRequestCount = tileRequests.length;
+    await nav.getByRole('button', { name: 'Map', exact: true }).click();
+    await page.locator('.map-credit').getByText('Coordinate grid').waitFor();
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    assert.equal(await tiles.count(), 0);
+    assert.equal(tileRequests.length, oldRequestCount);
+
+    settings = await openTileSettings();
+    await settings.getByLabel('Map source').selectOption('custom');
+    await settings.getByLabel('HTTPS tile URL template').fill('https://custom.example/{z}/{x}/{y}.png');
+    await settings.getByLabel('Tile attribution').fill('Custom tile credit');
+    await page.route('https://custom.example/**', route => route.fulfill({ contentType: 'image/png', body: tileImage }));
+    await settings.getByRole('button', { name: 'Save settings' }).click();
+    await settings.getByText('Settings saved.').waitFor();
+    const customRequest = page.waitForRequest('https://custom.example/**');
+    await nav.getByRole('button', { name: 'Map', exact: true }).click();
+    assert.equal((await customRequest).headers().authorization, undefined);
+    await page.locator('.map-credit').getByText('Custom tile credit').waitFor();
+    assert.equal(tileRequests.length, oldRequestCount);
     await page.close();
   });
 });

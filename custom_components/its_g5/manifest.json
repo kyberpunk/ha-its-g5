@@ -12,6 +12,7 @@
   "dependencies": [
     "frontend",
     "http",
+    "map_tiles",
     "panel_custom",
     "persistent_notification",
     "websocket_api"

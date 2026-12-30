@@ -32,7 +32,8 @@ class ItsG5Panel extends HTMLElement {
   private readonly selection = element('div', { className: 'selection toolbar' });
   private readonly mapChoices = element('div', { className: 'map-choices' });
   private readonly resultStatus = element('p', { className: 'form-note result-note' });
-  private readonly map = new TrafficMap(() => this.scheduleMap(), points => this.explore(points));
+  private readonly map = new TrafficMap(() => this.scheduleMap(), points => this.explore(points),
+    async (path, signal) => this.hassState!.fetchWithAuth(path, { signal }));
   private readonly inspector = element('dialog', { className: 'inspector' });
   private readonly inspectorTitle = element('h2');
   private readonly inspectorBody = element('div', { className: 'inspector-body' });
@@ -106,6 +107,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   connectedCallback(): void {
+    if (this.tab === 'map') this.map.mount();
     this.visibilityObserver.observe(this);
     window.addEventListener('popstate', this.onLocation);
     window.addEventListener('location-changed', this.onLocation);

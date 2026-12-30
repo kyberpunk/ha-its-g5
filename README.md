@@ -83,7 +83,9 @@ The sidebar opens on the **Map**. In **Messages**, filter history by receiver, s
 
 Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. The message list also includes packets without attributable coordinates. Signed packets are labeled **Signed · unverified**.
 
-The map starts with a local grid. To enable base tiles, set an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` and provide the tile attribution required by the provider. The browser sends the requested tile coordinates and its normal request metadata directly to that provider.
+Explorer shows OpenStreetMap streets by default using the same tile service as Home Assistant’s Map dashboard. Home Assistant fetches the raster tiles through its built-in proxy, so there’s no provider account or API key to configure. [Home Assistant Map tiles](https://www.home-assistant.io/integrations/map_tiles/)
+
+In **Settings → Map tiles**, choose **Coordinate grid** to turn off tile requests or **Custom tiles** to use an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` with the provider’s required attribution. Your browser contacts a custom tile provider directly.
 
 Manual Send invokes an existing authorized Home Assistant notification target. Automatic rules are off initially and use both rule and destination cooldowns. Automatic alerts apply to recent live packets after their first decode attempt. Lab traffic under `lab/` is excluded. Sending reports whether Home Assistant completed the call. The packet preview excludes payload and position. Only explicitly configured existing Companion actions are offered alongside available notify entities and the local persistent notification destination.
 
