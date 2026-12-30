@@ -54,4 +54,8 @@ Keep the persistent config volume when replacing or upgrading the container. Sto
 
 Build the panel with Node.js 22 using `npm --prefix frontend ci` and `npm --prefix frontend run build`. The built assets live inside the integration. The lab uses a dedicated Docker Compose project, named volume, loopback-only ports and an isolated MQTT broker. It does not need the owner's device or broker. Reproduction commands and coverage are in [TESTING.md](TESTING.md).
 
-The [implementation plan](ITS-G5-Explorer-Codex-Plan.md) contains the original requirements and reference sources. See [Third-party notices](THIRD_PARTY_NOTICES.md) for dependencies and review tasks.
+The [implementation plan](ITS-G5-Explorer-Codex-Plan.md) contains the original requirements and reference sources.
+
+## License
+
+ITS-G5 Explorer’s original code uses the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.

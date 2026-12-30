@@ -10,4 +10,4 @@ The manual install archive is `dist/its-g5-explorer-0.1.0.zip`. Only the integra
 
 ## Release and hardware checks
 
-Confirm the owner's physical Raspberry Pi container, private broker and Samsung S24 USB/VPN recovery. Capture a representative licensed receiver sample before claiming live framing compatibility. OpenTrafficMap, real Companion notification delivery and installation through HACS remain pending. The repository license remains undecided.
+Confirm the owner's physical Raspberry Pi container, private broker and Samsung S24 USB/VPN recovery. Capture a representative licensed receiver sample before claiming live framing compatibility. OpenTrafficMap, real Companion notification delivery and installation through HACS remain pending. The project's own code uses the [MIT License](LICENSE), with separately installed dependencies listed in [third-party notices](THIRD_PARTY_NOTICES.md).
