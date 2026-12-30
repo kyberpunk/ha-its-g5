@@ -1,0 +1,372 @@
+"""Authenticated Home Assistant websocket commands and download view."""
+from __future__ import annotations
+
+import asyncio
+import secrets
+import sqlite3
+import time
+from datetime import timedelta
+
+import probatio
+from aiohttp import web
+from homeassistant.components import websocket_api
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http.auth import async_sign_path
+from homeassistant.components.http.const import KEY_HASS, KEY_HASS_USER
+from homeassistant.exceptions import HomeAssistantError
+
+from . import notifications
+from .const import DOMAIN, MAX_PACKET_ID, MAX_TIMESTAMP_US, PAGE_LIMIT
+from .exports import MAX_EXPORT_BYTES, MAX_SELECTION, encode_json_value, encode_pcap
+from .settings import normalize_settings
+
+_FILTER = {
+    probatio.Optional("receiver"): probatio.All(str, probatio.Length(max=128)),
+    probatio.Optional("message_type"): probatio.All(str, probatio.Length(max=32)),
+    probatio.Optional("station_id"): probatio.All(int, probatio.Range(min=0, max=0xFFFFFFFF)),
+    probatio.Optional("security"): probatio.All(str, probatio.Length(max=32)),
+    probatio.Optional("state"): probatio.All(str, probatio.Length(max=32)),
+    probatio.Optional("start_us"): probatio.All(int, probatio.Range(min=0, max=MAX_TIMESTAMP_US)),
+    probatio.Optional("end_us"): probatio.All(int, probatio.Range(min=0, max=MAX_TIMESTAMP_US)),
+    probatio.Optional("search"): probatio.All(str, probatio.Length(max=200)),
+    probatio.Optional("intersection_id"): probatio.All(int, probatio.Range(min=0, max=65535)),
+    probatio.Optional("region"): probatio.All(int, probatio.Range(min=0, max=65535)),
+}
+_ID = probatio.All(probatio.Any(int, probatio.Match(r"^[0-9]{1,19}$")), probatio.Coerce(int), probatio.Range(min=1, max=MAX_PACKET_ID))
+_TIME = probatio.All(int, probatio.Range(min=0, max=MAX_TIMESTAMP_US))
+_PAGE = {
+    probatio.Optional("filters", default={}): _FILTER,
+    probatio.Optional("limit", default=100): probatio.All(int, probatio.Range(min=1, max=PAGE_LIMIT)),
+    probatio.Optional("cursor"): probatio.Any(None, probatio.ExactSequence((_TIME, _ID))),
+}
+_TICKET_SECONDS = 60
+_TICKET_LIMIT = 64
+_SETTINGS_ERRORS = {
+    "invalid_settings": "Check the archive and notification settings.",
+    "invalid_tiles": "Enter an HTTPS tile URL with {z}, {x}, {y} and its attribution.",
+    "invalid_destination": "Choose an available Home Assistant notification destination.",
+}
+
+
+class _RuntimeUnavailable(HomeAssistantError):
+    """The integration is starting, shutting down or disabled."""
+
+
+def _runtime(hass):
+    runtime = hass.data.get(DOMAIN, {}).get("runtime")
+    if runtime is None or runtime.closing:
+        raise _RuntimeUnavailable("ITS-G5 Explorer is unavailable.")
+    return runtime
+
+
+def _wire(value, key=None):
+    """Represent packet IDs and otherwise unsafe JavaScript integers exactly."""
+    if isinstance(value, dict):
+        return {name: _wire(child, name) for name, child in value.items() if name != "payload"}
+    if isinstance(value, (tuple, list)):
+        if key == "cursor" and len(value) == 2:
+            return [value[0], str(value[1])]
+        return [_wire(child) for child in value]
+    if type(value) is int and (key in {"id", "packet_id", "source_packet_id"} or abs(value) > 2**53 - 1):
+        return str(value)
+    return value
+
+
+async def _detail(runtime, packet_id):
+    row = await runtime.db("detail", packet_id)
+    if row is None:
+        raise FileNotFoundError
+    return row
+
+
+def _public_row(row, result):
+    return {
+        **{key: value for key, value in row.items() if key != "payload"},
+        "timestamp_source": "Home Assistant MQTT reception (UTC)",
+        "tree": result.get("tree", []),
+        "locations": result.get("locations", []),
+        "references": result.get("references", []),
+        "notification_preview": notifications.preview(row, result or row),
+    }
+
+
+def _interval(msg):
+    if msg["start_us"] >= msg["end_us"]:
+        raise ValueError("The start time must precede the end time.")
+    return msg["start_us"], msg["end_us"]
+
+
+async def _query(runtime, msg, method):
+    filters = msg["filters"]
+    if "start_us" in filters and "end_us" in filters:
+        _interval(filters)
+    return await runtime.db(method, filters, msg["limit"], msg.get("cursor"))
+
+
+async def _list(runtime, connection, msg):
+    return await _query(runtime, msg, "query")
+
+
+async def _groups(runtime, connection, msg):
+    return await _query(runtime, msg, "groups")
+
+
+async def _stations(runtime, connection, msg):
+    return await _query(runtime, msg, "stations")
+
+
+async def _map(runtime, connection, msg):
+    filters = msg["filters"]
+    if "start_us" in filters and "end_us" in filters:
+        _interval(filters)
+    return await runtime.db("map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"))
+
+
+async def _inspected_row(runtime, row):
+    result = await runtime.decode_row(row)
+    if row["message_type"] == "SPATEM":
+        observations = await runtime.db("map_points", {"ids": [row["id"]]}, PAGE_LIMIT, "observations")
+        derived = [point for point in observations["items"] if point["derived"]]
+        result = {**result, "locations": [*result.get("locations", []), *derived]}
+    return _public_row(row, result)
+
+
+async def _get_detail(runtime, connection, msg):
+    return await _inspected_row(runtime, await _detail(runtime, msg["packet_id"]))
+
+
+async def _status(runtime, connection, msg):
+    return runtime.status()
+
+
+async def _configure(runtime, connection, msg):
+    changes = msg["settings"]
+    if set(changes) & {"packet_topic", "status_topic"}:
+        raise ValueError("Change MQTT topic patterns in the Home Assistant integration options.")
+    try:
+        updated = normalize_settings(runtime.settings, changes)
+        if set(changes) & {"notify_rules", "notify_companion_actions"}:
+            targets = {item["id"] for item in notifications.destinations(runtime.hass, updated)}
+            if any(rule["enabled"] and rule["destination"] not in targets for rule in updated["notify_rules"]):
+                raise ValueError("invalid_destination")
+    except ValueError as err:
+        raise ValueError(_SETTINGS_ERRORS.get(str(err), _SETTINGS_ERRORS["invalid_settings"])) from err
+    runtime.hass.config_entries.async_update_entry(runtime.entry, options=updated)
+    runtime.settings = updated
+    runtime._wake_storage.set()
+    runtime.emit("status")
+    return runtime.status()
+
+
+async def _destinations(runtime, connection, msg):
+    return {"items": notifications.destinations(runtime.hass, runtime.settings)}
+
+
+async def _notify(runtime, connection, msg):
+    row = await _detail(runtime, msg["packet_id"])
+    async with asyncio.timeout(15):
+        await notifications.send(
+            runtime.hass, runtime.settings, msg["destination"], row, row, connection.context(msg)
+        )
+    return {"called": True}
+
+
+async def _delete(runtime, connection, msg):
+    start, end = _interval(msg)
+    if not msg["confirm"]:
+        count, ceiling = await runtime.db("range_snapshot", start, end)
+        current_time = time.monotonic()
+        runtime.delete_previews = {
+            token: preview for token, preview in runtime.delete_previews.items() if preview[0] > current_time
+        }
+        if len(runtime.delete_previews) >= _TICKET_LIMIT:
+            raise ValueError("Too many pending deletion previews. Try again shortly.")
+        token = secrets.token_urlsafe(24)
+        runtime.delete_previews[token] = (current_time + 120, connection.user.id, start, end, ceiling)
+        return {"count": count, "preview_token": token}
+    if token := msg.get("preview_token"):
+        preview = runtime.delete_previews.get(token)
+        if not preview or preview[0] <= time.monotonic() or preview[1:4] != (connection.user.id, start, end):
+            raise ValueError("This deletion preview has expired. Request a new preview.")
+        ceiling = runtime.delete_previews.pop(token)[4]
+    else:
+        _, ceiling = await runtime.db("range_snapshot", start, end)
+    deleted = 0
+    while True:
+        batch = await runtime.db("delete_range", start, end, 500, ceiling)
+        deleted += batch
+        if batch < 500:
+            break
+    runtime.emit("packets")
+    return {"count": deleted, "deleted": deleted}
+
+
+async def _download(runtime, connection, msg):
+    ids = list(dict.fromkeys(msg["packet_ids"]))
+    export_format = msg["format"]
+    if export_format == "raw" and len(ids) != 1:
+        raise ValueError("Select exactly one packet for an original byte download.")
+    if not connection.refresh_token_id:
+        raise HomeAssistantError("No current Home Assistant session is available for this download.")
+    await _detail(runtime, ids[0])
+    current_time = time.monotonic()
+    runtime.tickets = {token: item for token, item in runtime.tickets.items() if item[0] > current_time}
+    if len(runtime.tickets) >= _TICKET_LIMIT:
+        raise ValueError("Too many pending downloads. Try again shortly.")
+    token = secrets.token_urlsafe(24)
+    filename = f"its-g5-{ids[0] if len(ids) == 1 else 'selection'}.{('bin' if export_format == 'raw' else export_format)}"
+    runtime.tickets[token] = (current_time + _TICKET_SECONDS, connection.user.id, ids, export_format, filename)
+    return {
+        "url": async_sign_path(
+            runtime.hass, f"/api/{DOMAIN}/download/{token}", timedelta(seconds=_TICKET_SECONDS),
+            refresh_token_id=connection.refresh_token_id,
+        ),
+        "filename": filename,
+    }
+
+
+def _subscribe(hass, connection, msg):
+    try:
+        _runtime(hass)
+    except _RuntimeUnavailable as err:
+        connection.send_error(msg["id"], "unavailable", str(err))
+        return
+
+    def send(event):
+        if connection.user.is_admin:
+            connection.send_message(websocket_api.event_message(msg["id"], event))
+
+    listeners = hass.data[DOMAIN]["live_listeners"]
+    listeners.add(send)
+    connection.subscriptions[msg["id"]] = lambda: listeners.discard(send)
+    connection.send_result(msg["id"])
+
+
+def _register(hass, name, schema, function):
+    @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/{name}", **schema})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def command(hass, connection, msg):
+        try:
+            result = await function(_runtime(hass), connection, msg)
+            connection.send_result(msg["id"], _wire(result))
+        except FileNotFoundError:
+            connection.send_error(msg["id"], "not_found", "This packet has expired or is no longer available.")
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_input", str(err))
+        except TimeoutError:
+            connection.send_error(msg["id"], "timeout", "The Home Assistant call timed out.")
+        except _RuntimeUnavailable as err:
+            connection.send_error(msg["id"], "unavailable", str(err))
+        except (sqlite3.Error, OSError, RuntimeError):
+            connection.send_error(msg["id"], "archive_error", "The archive is temporarily unavailable.")
+        except HomeAssistantError as err:
+            connection.send_error(msg["id"], "ha_error", str(err))
+
+    websocket_api.async_register_command(hass, command)
+
+
+def register(hass):
+    """Register global handlers once. Each resolves the current entry."""
+    routes = {
+        "list": (_PAGE, _list),
+        "groups": (_PAGE, _groups),
+        "stations": (_PAGE, _stations),
+        "map": ({
+            probatio.Optional("filters", default={}): _FILTER,
+            probatio.Optional("limit", default=300): probatio.All(int, probatio.Range(min=1, max=PAGE_LIMIT)),
+            probatio.Optional("mode", default="latest"): probatio.In({"latest", "observations"}),
+            probatio.Optional("bounds"): probatio.ExactSequence((
+                probatio.All(probatio.Coerce(float), probatio.Range(min=-180, max=180)),
+                probatio.All(probatio.Coerce(float), probatio.Range(min=-90, max=90)),
+                probatio.All(probatio.Coerce(float), probatio.Range(min=-180, max=180)),
+                probatio.All(probatio.Coerce(float), probatio.Range(min=-90, max=90)),
+            )),
+        }, _map),
+        "detail": ({probatio.Required("packet_id"): _ID}, _get_detail),
+        "status": ({}, _status),
+        "configure": ({probatio.Required("settings"): dict}, _configure),
+        "destinations": ({}, _destinations),
+        "notify": ({
+            probatio.Required("packet_id"): _ID, probatio.Required("destination"): probatio.All(str, probatio.Length(max=100)),
+        }, _notify),
+        "delete": ({
+            probatio.Required("start_us"): _TIME, probatio.Required("end_us"): _TIME,
+            probatio.Optional("confirm", default=False): bool,
+            probatio.Optional("preview_token"): probatio.All(str, probatio.Length(max=64)),
+        }, _delete),
+        "download": ({
+            probatio.Required("packet_ids"): probatio.All([_ID], probatio.Length(min=1, max=MAX_SELECTION)),
+            probatio.Required("format"): probatio.In({"raw", "json", "pcap"}),
+        }, _download),
+    }
+    for name, (schema, function) in routes.items():
+        _register(hass, name, schema, function)
+
+    @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/subscribe"})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def subscribe(hass, connection, msg):
+        _subscribe(hass, connection, msg)
+
+    websocket_api.async_register_command(hass, subscribe)
+    hass.http.register_view(DownloadView())
+
+
+class DownloadView(HomeAssistantView):
+    """Serve a limited export from a short-lived URL for its issuing admin."""
+
+    name = f"api:{DOMAIN}:download"
+    url = f"/api/{DOMAIN}/download/{{token}}"
+    requires_auth = True
+
+    async def get(self, request, token):
+        if not request[KEY_HASS_USER].is_admin:
+            raise web.HTTPForbidden
+        try:
+            runtime = _runtime(request.app[KEY_HASS])
+        except _RuntimeUnavailable as err:
+            raise web.HTTPServiceUnavailable from err
+        ticket = runtime.tickets.get(token)
+        if not ticket or ticket[0] <= time.monotonic() or request[KEY_HASS_USER].id != ticket[1]:
+            raise web.HTTPNotFound
+        del runtime.tickets[token]
+        _, _, ids, export_format, filename = ticket
+        try:
+            rows = []
+            size = 0
+            for packet_id in ids:
+                row = await _detail(runtime, packet_id)
+                size += len(row["payload"])
+                if size > MAX_EXPORT_BYTES:
+                    raise ValueError("This selection exceeds the export size limit.")
+                rows.append(row)
+            if export_format == "raw":
+                result = rows[0]["payload"]
+                mime = "application/octet-stream"
+            elif export_format == "pcap":
+                result = await runtime.hass.async_add_executor_job(encode_pcap, rows)
+                mime = "application/vnd.tcpdump.pcap"
+            else:
+                data = bytearray(b'{"packets":[')
+                for index, row in enumerate(rows):
+                    if index:
+                        data.extend(b",")
+                    detail = await _inspected_row(runtime, row)
+                    data.extend(await runtime.hass.async_add_executor_job(
+                        encode_json_value, detail, MAX_EXPORT_BYTES - len(data) - 2
+                    ))
+                data.extend(b"]}")
+                result = bytes(data)
+                mime = "application/json"
+        except FileNotFoundError as err:
+            raise web.HTTPNotFound(text="A selected packet has expired.") from err
+        except ValueError as err:
+            raise web.HTTPBadRequest(text=str(err)) from err
+        except (sqlite3.Error, OSError, RuntimeError) as err:
+            raise web.HTTPServiceUnavailable(text="The archive is temporarily unavailable.") from err
+        return web.Response(body=result, content_type=mime, headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        })

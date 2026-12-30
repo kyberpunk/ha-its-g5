@@ -1,0 +1,553 @@
+"""SQLite archive for committed MQTT receptions and their projections."""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from pathlib import Path
+
+from .const import PAGE_LIMIT
+
+_MIGRATIONS = (
+    """
+    CREATE TABLE receivers (
+        receiver TEXT PRIMARY KEY,
+        first_received_us INTEGER,
+        last_received_us INTEGER,
+        packet_count INTEGER NOT NULL DEFAULT 0,
+        online INTEGER CHECK (online IN (0, 1)),
+        status_received_us INTEGER
+    );
+    CREATE TABLE packets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        receiver TEXT NOT NULL REFERENCES receivers(receiver),
+        topic TEXT NOT NULL,
+        received_us INTEGER NOT NULL,
+        payload BLOB NOT NULL,
+        byte_length INTEGER NOT NULL,
+        capture_time,
+        capture_time_units TEXT,
+        capture_clock TEXT,
+        capture_origin TEXT,
+        receiver_latitude REAL,
+        receiver_longitude REAL,
+        state TEXT NOT NULL DEFAULT 'pending' CHECK (
+            state IN ('complete', 'partial', 'unsupported', 'malformed', 'pending')
+        ),
+        error TEXT,
+        version TEXT,
+        message_type TEXT,
+        message_id INTEGER,
+        protocol_version INTEGER,
+        station_id INTEGER,
+        station_type INTEGER,
+        security TEXT NOT NULL DEFAULT 'indeterminate',
+        summary TEXT,
+        link_type INTEGER,
+        frame_offset INTEGER,
+        frame_length INTEGER
+    );
+    CREATE INDEX packets_time ON packets(received_us DESC, id DESC);
+    CREATE INDEX packets_receiver_time ON packets(receiver, received_us DESC, id DESC);
+    CREATE INDEX packets_station_time ON packets(station_id, received_us DESC, id DESC);
+    CREATE INDEX packets_type_time ON packets(message_type, received_us DESC, id DESC);
+    CREATE INDEX packets_pending ON packets(id) WHERE state = 'pending';
+
+    CREATE TABLE locations (
+        id INTEGER PRIMARY KEY,
+        packet_id INTEGER NOT NULL REFERENCES packets(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        latitude REAL NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+        longitude REAL NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+        region INTEGER,
+        intersection_id INTEGER,
+        revision INTEGER,
+        UNIQUE (packet_id, ordinal)
+    );
+    CREATE INDEX locations_intersection ON locations(intersection_id, region, revision, packet_id);
+
+    CREATE TABLE packet_references (
+        packet_id INTEGER NOT NULL REFERENCES packets(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        region INTEGER,
+        intersection_id INTEGER,
+        revision INTEGER,
+        fields TEXT NOT NULL,
+        PRIMARY KEY (packet_id, ordinal)
+    );
+    CREATE INDEX references_intersection ON packet_references(intersection_id, region, packet_id);
+
+    CREATE TABLE archive_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+    INSERT INTO archive_state (key, value) VALUES ('write_probe', 0);
+    CREATE TRIGGER count_packet_insert AFTER INSERT ON packets BEGIN
+        INSERT INTO archive_state (key, value) VALUES (NEW.state, 1)
+        ON CONFLICT (key) DO UPDATE SET value = value + 1;
+    END;
+    CREATE TRIGGER count_packet_delete AFTER DELETE ON packets BEGIN
+        UPDATE archive_state SET value = value - 1 WHERE key = OLD.state;
+    END;
+    CREATE TRIGGER count_packet_state AFTER UPDATE OF state ON packets
+    WHEN OLD.state != NEW.state BEGIN
+        UPDATE archive_state SET value = value - 1 WHERE key = OLD.state;
+        INSERT INTO archive_state (key, value) VALUES (NEW.state, 1)
+        ON CONFLICT (key) DO UPDATE SET value = value + 1;
+    END;
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS packets_map_sources ON packets(receiver, station_id, received_us DESC, id DESC)
+        WHERE message_type = 'MAPEM';
+    CREATE INDEX IF NOT EXISTS locations_packet_intersection ON locations(packet_id, role, intersection_id, region, revision);
+    """,
+)
+
+_INSERT_PACKET = """
+    INSERT INTO packets (
+        receiver, topic, received_us, payload, byte_length, capture_time, capture_time_units,
+        capture_clock, capture_origin, receiver_latitude, receiver_longitude
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+_UPSERT_RECEIVER = """
+    INSERT INTO receivers (receiver, first_received_us, last_received_us, packet_count)
+    VALUES (?, ?, ?, 1)
+    ON CONFLICT (receiver) DO UPDATE SET
+        first_received_us = min(coalesce(first_received_us, excluded.first_received_us), excluded.first_received_us),
+        last_received_us = max(coalesce(last_received_us, excluded.last_received_us), excluded.last_received_us),
+        packet_count = packet_count + 1
+"""
+_UPSERT_STATUS = """
+    INSERT INTO receivers (receiver, online, status_received_us) VALUES (?, ?, ?)
+    ON CONFLICT (receiver) DO UPDATE SET
+        online = excluded.online, status_received_us = excluded.status_received_us
+    WHERE status_received_us IS NULL OR status_received_us <= excluded.status_received_us
+"""
+_DECODE_COLUMNS = (
+    "state", "error", "version", "message_type", "message_id", "protocol_version",
+    "station_id", "station_type", "security", "summary", "link_type", "frame_offset", "frame_length",
+)
+_PACKET_COLUMNS = (
+    "id", "receiver", "topic", "received_us", "byte_length", "capture_time", "capture_time_units",
+    "capture_clock", "capture_origin", "receiver_latitude", "receiver_longitude", *_DECODE_COLUMNS,
+)
+_P_PUBLIC = ", ".join(f"p.{column}" for column in _PACKET_COLUMNS)
+
+_MAP_OBSERVATIONS = """
+    direct AS (
+        SELECT l.packet_id, p.received_us, p.receiver, p.station_id, p.message_type,
+            l.ordinal, l.role, l.latitude, l.longitude, l.region, l.intersection_id, l.revision,
+            0 AS derived, NULL AS source_packet_id
+        FROM filtered p JOIN locations l ON l.packet_id = p.id
+    ), map_origins AS (
+        SELECT DISTINCT m.receiver, m.station_id, l.region, l.intersection_id
+        FROM packets m JOIN locations l ON l.packet_id = m.id
+        WHERE m.message_type = 'MAPEM' AND m.station_id IS NOT NULL AND l.role = 'intersection'
+    ), references_to_place AS (
+        SELECT p.id AS packet_id, p.received_us, p.receiver, p.station_id, p.message_type,
+            r.ordinal, r.region, r.intersection_id, r.revision
+        FROM filtered p
+        JOIN packet_references r ON r.packet_id = p.id AND r.kind = 'intersection'
+        WHERE p.message_type = 'SPATEM' AND NOT EXISTS (
+            SELECT 1 FROM locations d INDEXED BY locations_packet_intersection
+                WHERE d.packet_id = p.id AND d.role = 'intersection'
+                AND d.intersection_id = r.intersection_id AND d.region IS r.region
+        )
+    ), origin_candidates AS MATERIALIZED (
+        SELECT r.*, (
+            SELECT l.id FROM packets m JOIN locations l ON l.packet_id = m.id
+            WHERE m.message_type = 'MAPEM' AND m.receiver = r.receiver AND m.station_id = origin.station_id
+                AND (m.received_us, m.id) < (r.received_us, r.packet_id)
+                AND l.intersection_id = r.intersection_id AND l.region IS r.region AND l.role = 'intersection'
+                AND (r.revision IS NULL OR l.revision = r.revision)
+            ORDER BY m.received_us DESC, m.id DESC, l.ordinal LIMIT 1
+        ) AS source_location_id
+        FROM references_to_place r JOIN map_origins origin
+            ON origin.receiver = r.receiver AND origin.region IS r.region AND origin.intersection_id = r.intersection_id
+    ), possible_sources AS (
+        SELECT r.packet_id, r.received_us, r.receiver, r.station_id, r.message_type,
+            r.ordinal, r.region, r.intersection_id, coalesce(r.revision, l.revision) AS revision,
+            l.latitude, l.longitude, m.id AS source_packet_id, m.received_us AS source_received_us,
+            EXISTS (
+                SELECT 1 FROM locations sibling INDEXED BY locations_packet_intersection
+                    WHERE sibling.packet_id = m.id AND sibling.id != l.id
+                    AND sibling.intersection_id = r.intersection_id AND sibling.region IS r.region
+                    AND sibling.role = 'intersection' AND (r.revision IS NULL OR sibling.revision = r.revision)
+            ) AS repeated_intersection
+        FROM origin_candidates r JOIN locations l ON l.id = r.source_location_id JOIN packets m ON m.id = l.packet_id
+    ), compatible_sources AS (
+        SELECT *, row_number() OVER (
+            intersection_order ORDER BY source_received_us DESC, source_packet_id DESC
+        ) AS source_rank,
+            min(latitude) OVER intersection_order AS min_latitude,
+            max(latitude) OVER intersection_order AS max_latitude,
+            min(longitude) OVER intersection_order AS min_longitude,
+            max(longitude) OVER intersection_order AS max_longitude,
+            max(repeated_intersection) OVER intersection_order AS has_repeated_intersection
+        FROM possible_sources
+        WINDOW intersection_order AS (PARTITION BY packet_id, ordinal)
+    ), observations AS (
+        SELECT * FROM direct
+        UNION ALL
+        SELECT packet_id, received_us, receiver, station_id, message_type, ordinal, 'intersection',
+            latitude, longitude, region, intersection_id, revision, 1, source_packet_id
+        FROM compatible_sources WHERE source_rank = 1 AND min_latitude = max_latitude
+            AND min_longitude = max_longitude AND NOT has_repeated_intersection
+    )
+"""
+
+_MAP_LATEST = """
+    , ranked AS (
+        SELECT *, row_number() OVER (
+            PARTITION BY receiver, role,
+                CASE WHEN role = 'station' THEN station_id END,
+                CASE WHEN role = 'intersection' THEN message_type END,
+                CASE WHEN role = 'intersection' THEN region END,
+                CASE WHEN role = 'intersection' THEN intersection_id END,
+                CASE WHEN (role != 'station' OR station_id IS NULL)
+                          AND (role != 'intersection' OR intersection_id IS NULL) THEN packet_id END,
+                CASE WHEN (role != 'station' OR station_id IS NULL)
+                          AND (role != 'intersection' OR intersection_id IS NULL) THEN ordinal END
+            ORDER BY received_us DESC, packet_id DESC, ordinal
+        ) AS rank FROM observations
+    )
+"""
+
+
+def _coordinates(latitude, longitude):
+    return (
+        type(latitude) in (float, int)
+        and type(longitude) in (float, int)
+        and -90 <= latitude <= 90
+        and -180 <= longitude <= 180
+    )
+
+
+def _where(filters):
+    clauses = []
+    args = []
+    for key in ("receiver", "station_id", "message_type", "security", "state"):
+        value = filters.get(key)
+        if key == "state" and value is None:
+            value = filters.get("decode_state")
+        if value is not None:
+            clauses.append(f"p.{key} = ?")
+            args.append(value)
+    for key, operator in (("start_us", ">="), ("end_us", "<")):
+        if filters.get(key) is not None:
+            clauses.append(f"p.received_us {operator} ?")
+            args.append(filters[key])
+    if filters.get("ids") is not None:
+        ids = tuple(filters["ids"])
+        if len(ids) > PAGE_LIMIT:
+            raise ValueError(f"Select at most {PAGE_LIMIT} packet IDs.")
+        clauses.append(f"p.id IN ({', '.join('?' for _ in ids)})" if ids else "0")
+        args.extend(ids)
+    lookup = {
+        key: filters[key]
+        for key in ("intersection_id", "region")
+        if filters.get(key) is not None
+    }
+    if lookup:
+        matching = " AND ".join(f"x.{key} = ?" for key in lookup)
+        clauses.append(
+            f"""(
+                    EXISTS (SELECT 1 FROM locations x WHERE x.packet_id = p.id AND {matching})
+                    OR EXISTS (SELECT 1 FROM packet_references x WHERE x.packet_id = p.id AND {matching})
+                )"""
+        )
+        args.extend(lookup.values())
+        args.extend(lookup.values())
+    if text := filters.get("search", "").strip():
+        text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        columns = ("receiver", "topic", "summary", "message_type", "station_id", "id")
+        matching = " OR ".join(f"CAST(p.{column} AS TEXT) LIKE ? ESCAPE '\\'" for column in columns)
+        clauses.append(f"({matching})")
+        args.extend([f"%{text}%"] * len(columns))
+    return " AND ".join(clauses) or "1", args
+
+
+def _limit(limit):
+    return max(1, min(limit, PAGE_LIMIT))
+
+
+def _page(items, limit):
+    result = items[:limit]
+    cursor = [result[-1]["received_us"], result[-1]["id"]] if len(items) > limit else None
+    return {"items": result, "cursor": cursor}
+
+
+class Archive:
+    """Use from the same serialized executor thread as construction."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._db = sqlite3.connect(self.path, timeout=5)
+        self._db.row_factory = sqlite3.Row
+        try:
+            self._db.execute("PRAGMA foreign_keys = ON")
+            self._db.execute("PRAGMA journal_mode = WAL")
+            self._db.execute("PRAGMA synchronous = FULL")
+            self._db.execute("PRAGMA wal_autocheckpoint = 1000")
+            self._migrate()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _migrate(self):
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(_MIGRATIONS):
+            raise sqlite3.DatabaseError("This archive requires a newer ITS-G5 Explorer version.")
+        for number, script in enumerate(_MIGRATIONS[version:], version + 1):
+            self._db.executescript(f"BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+
+    def close(self):
+        self._db.close()
+
+    def write_probe(self):
+        with self._db:
+            self._db.execute("UPDATE archive_state SET value = 1 - value WHERE key = 'write_probe'")
+
+    def insert_many(self, records):
+        ids = []
+        with self._db:
+            for record in records:
+                receiver = record["receiver"]
+                received_us = record["received_us"]
+                payload = record["payload"]
+                self._db.execute(_UPSERT_RECEIVER, (receiver, received_us, received_us))
+                row = self._db.execute(_INSERT_PACKET, (
+                    receiver, record["topic"], received_us, payload, len(payload), record.get("capture_time"),
+                    record.get("capture_time_units"), record.get("capture_clock"), record.get("capture_origin"),
+                    record.get("receiver_latitude"), record.get("receiver_longitude"),
+                ))
+                ids.append(row.lastrowid)
+        return ids
+
+    def record_status(self, receiver, online, received_us):
+        with self._db:
+            self._db.execute(_UPSERT_STATUS, (receiver, online, received_us))
+
+    def receivers(self):
+        rows = self._rows("SELECT * FROM receivers ORDER BY receiver")
+        for row in rows:
+            if row["online"] is not None:
+                row["online"] = bool(row["online"])
+        return rows
+
+    def pending(self, limit=100):
+        return self._rows(
+            "SELECT id, receiver, topic, received_us, payload, state FROM packets WHERE state = 'pending' ORDER BY id LIMIT ?",
+            (_limit(limit),),
+        )
+
+    def save_decode(self, packet_id, result):
+        metadata = {"security": "indeterminate", **result}
+        values = [metadata.get(column) for column in _DECODE_COLUMNS]
+        assignments = ", ".join(f"{column} = ?" for column in _DECODE_COLUMNS)
+        with self._db:
+            changed = self._db.execute(f"UPDATE packets SET {assignments} WHERE id = ?", (*values, packet_id))
+            if not changed.rowcount:
+                return False
+            self._db.execute("DELETE FROM locations WHERE packet_id = ?", (packet_id,))
+            self._db.execute("DELETE FROM packet_references WHERE packet_id = ?", (packet_id,))
+            self._db.executemany("""
+                INSERT INTO locations (packet_id, ordinal, role, latitude, longitude, region, intersection_id, revision)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    (packet_id, ordinal, entry["role"], entry["latitude"], entry["longitude"], entry.get("region"),
+                     entry.get("intersection_id"), entry.get("revision"))
+                    for ordinal, entry in enumerate(result.get("locations", ()))
+                    if _coordinates(entry.get("latitude"), entry.get("longitude"))
+                ),
+            )
+            self._db.executemany("""
+                INSERT INTO packet_references (packet_id, ordinal, kind, region, intersection_id, revision, fields)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    (packet_id, ordinal, entry["kind"], entry.get("region"), entry.get("intersection_id"),
+                     entry.get("revision"), json.dumps(entry, allow_nan=False, separators=(",", ":")))
+                    for ordinal, entry in enumerate(result.get("references", ()))
+                ),
+            )
+
+        return True
+
+    def contains(self, packet_id):
+        return self._db.execute("SELECT 1 FROM packets WHERE id = ?", (packet_id,)).fetchone() is not None
+
+    def detail(self, packet_id):
+        rows = self._rows("SELECT * FROM packets WHERE id = ?", (packet_id,))
+        if not rows:
+            return None
+        row = rows[0]
+        row["locations"] = self._rows("""
+            SELECT role, latitude, longitude, region, intersection_id, revision
+            FROM locations WHERE packet_id = ? ORDER BY ordinal
+            """, (packet_id,),
+        )
+        row["references"] = [json.loads(fields) for (fields,) in self._db.execute(
+            "SELECT fields FROM packet_references WHERE packet_id = ? ORDER BY ordinal", (packet_id,),
+        )]
+        return row
+
+    def query(self, filters, limit=100, cursor=None):
+        limit = _limit(limit)
+        where, args = _where(filters)
+        if cursor is not None:
+            where += " AND (p.received_us, p.id) < (?, ?)"
+            args.extend(cursor)
+        return _page(self._rows(f"""
+            SELECT {_P_PUBLIC} FROM packets p WHERE {where}
+            ORDER BY p.received_us DESC, p.id DESC LIMIT ?
+            """, (*args, limit + 1)), limit,
+        )
+
+    def groups(self, filters, limit=100, cursor=None):
+        limit = _limit(limit)
+        where, args = _where(filters)
+        boundary = " AND (received_us, id) < (?, ?)" if cursor else ""
+        rows = self._rows(f"""
+            WITH ranked AS (
+                SELECT p.id, p.received_us,
+                    row_number() OVER (message_group ORDER BY p.received_us DESC, p.id DESC) AS rank,
+                    count(*) OVER message_group AS count,
+                    min(p.received_us) OVER message_group AS first_received_us
+                FROM packets p WHERE {where}
+                WINDOW message_group AS (
+                    PARTITION BY p.receiver, p.station_id, p.message_type,
+                        CASE WHEN p.station_id IS NULL THEN p.id END
+                )
+            ), page AS (
+                SELECT * FROM ranked WHERE rank = 1 {boundary}
+                ORDER BY received_us DESC, id DESC LIMIT ?
+            )
+            SELECT {_P_PUBLIC}, page.count, page.first_received_us, page.received_us AS last_received_us
+            FROM page JOIN packets p ON p.id = page.id
+            ORDER BY page.received_us DESC, page.id DESC
+            """, (*args, *(cursor or ()), limit + 1),
+        )
+        return _page(rows, limit)
+
+    def stations(self, filters, limit=100, cursor=None):
+        limit = _limit(limit)
+        where, args = _where(filters)
+        boundary = " AND (received_us, id) < (?, ?)" if cursor else ""
+        rows = self._rows(f"""
+            WITH filtered AS (
+                SELECT p.id, p.receiver, p.station_id, p.received_us, p.message_type
+                FROM packets p WHERE p.station_id IS NOT NULL AND {where}
+            ), ranked AS (
+                SELECT *, row_number() OVER (PARTITION BY receiver, station_id ORDER BY received_us DESC, id DESC) AS rank
+                FROM filtered
+            ), page AS (
+                SELECT * FROM ranked WHERE rank = 1 {boundary}
+                ORDER BY received_us DESC, id DESC LIMIT ?
+            )
+            SELECT page.id, page.receiver, page.station_id, page.received_us, page.received_us AS last_received_us,
+                count(f.id) AS count, min(f.received_us) AS first_received_us,
+                group_concat(DISTINCT f.message_type) AS message_types,
+                (
+                    SELECT json_object('packet_id', f2.id, 'received_us', f2.received_us,
+                                       'latitude', l.latitude, 'longitude', l.longitude)
+                    FROM filtered f2 JOIN locations l ON l.packet_id = f2.id
+                    WHERE f2.receiver = page.receiver AND f2.station_id = page.station_id AND l.role = 'station'
+                    ORDER BY f2.received_us DESC, f2.id DESC, l.ordinal LIMIT 1
+                ) AS position
+            FROM page JOIN filtered f USING (receiver, station_id)
+            GROUP BY page.id ORDER BY page.received_us DESC, page.id DESC
+            """, (*args, *(cursor or ()), limit + 1),
+        )
+        for row in rows:
+            row["message_types"] = sorted(row["message_types"].split(",")) if row["message_types"] else []
+            row["position"] = json.loads(row["position"]) if row["position"] else None
+        return _page(rows, limit)
+
+    def map_points(self, filters, limit=500, mode="latest", bounds=None):
+        """Return recent direct and unambiguous historically derived observations."""
+        if mode not in ("latest", "observations"):
+            raise ValueError("Choose a known map mode.")
+        limit = _limit(limit)
+        where, args = _where(filters)
+        latest = mode == "latest"
+        conditions = ["rank = 1"] if latest else []
+        for key in ("intersection_id", "region"):
+            if filters.get(key) is not None:
+                conditions.append(f"{key} = ?")
+                args.append(filters[key])
+        if bounds is not None:
+            if isinstance(bounds, dict):
+                bounds = [bounds[key] for key in ("west", "south", "east", "north")]
+            west, south, east, north = bounds
+            if not all(map(math.isfinite, bounds)) or south > north:
+                raise ValueError("Choose valid map bounds.")
+            conditions.append("latitude BETWEEN ? AND ?")
+            args.extend((south, north))
+            # A viewport that crosses the antimeridian includes both sides.
+            conditions.append("longitude BETWEEN ? AND ?" if west <= east else "(longitude >= ? OR longitude <= ?)")
+            args.extend((west, east))
+        condition = " AND ".join(conditions) or "1"
+        rows = self._rows(f"""
+            WITH filtered AS (
+                SELECT p.id, p.received_us, p.receiver, p.station_id, p.message_type FROM packets p WHERE {where}
+            ), {_MAP_OBSERVATIONS} {_MAP_LATEST if latest else ''}
+            SELECT packet_id, received_us, receiver, station_id, message_type, role, latitude, longitude,
+                region, intersection_id, revision, derived, source_packet_id
+            FROM {'ranked' if latest else 'observations'} WHERE {condition}
+            ORDER BY received_us DESC, packet_id DESC, ordinal LIMIT ?
+            """, (*args, limit + 1),
+        )
+        for row in rows:
+            row["derived"] = bool(row["derived"])
+        return {"items": rows[:limit], "truncated": len(rows) > limit}
+
+    def _rows(self, statement, params=()):
+        return [dict(row) for row in self._db.execute(statement, params)]
+
+    def count_range(self, start_us, end_us):
+        return self._db.execute("SELECT count(*) FROM packets WHERE received_us >= ? AND received_us < ?", (
+            start_us, end_us,
+        )).fetchone()[0]
+
+    def range_snapshot(self, start_us, end_us):
+        return tuple(self._db.execute(
+            "SELECT count(*), coalesce(max(id), 0) FROM packets WHERE received_us >= ? AND received_us < ?",
+            (start_us, end_us),
+        ).fetchone())
+
+    def delete_range(self, start_us, end_us, limit=500, max_id=None):
+        where = "received_us >= ? AND received_us < ?"
+        if max_id is None:
+            return self._delete(where, (start_us, end_us), limit)
+        return self._delete(f"{where} AND id <= ?", (start_us, end_us, max_id), limit)
+
+    def expire(self, before_us, limit=500):
+        return self._delete("received_us < ?", (before_us,), limit)
+
+    def _delete(self, where, args, limit):
+        with self._db:
+            return self._db.execute(f"""
+                DELETE FROM packets WHERE id IN (
+                    SELECT id FROM packets WHERE {where} ORDER BY received_us, id LIMIT ?
+                )
+                """, (*args, _limit(limit)),
+            ).rowcount
+
+    def stats(self):
+        states = dict(self._db.execute("SELECT key, value FROM archive_state WHERE key != 'write_probe' AND value > 0"))
+        size = 0
+        for file in (self.path, self.path.with_name(f"{self.path.name}-wal")):
+            try:
+                size += file.stat().st_size
+            except FileNotFoundError:
+                continue
+        return {"packet_count": sum(states.values()), "size_bytes": size, "decode_states": states, "receivers": self.receivers()}
+
+    def backup(self, destination):
+        if Path(destination).resolve() == self.path.resolve():
+            raise ValueError("Choose a separate archive backup destination.")
+        target = sqlite3.connect(destination)
+        try:
+            self._db.backup(target)
+        finally:
+            target.close()

@@ -1,0 +1,6 @@
+frontend:
+config:
+api:
+logger:
+  default: warning
+system_health:

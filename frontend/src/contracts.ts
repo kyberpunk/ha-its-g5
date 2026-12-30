@@ -1,0 +1,135 @@
+export type Id = string | number;
+export type Tab = 'map' | 'messages' | 'stations' | 'settings';
+export type Cursor = [number, Id];
+export type Bounds = [number, number, number, number];
+export type Filters = {
+  receiver?: string;
+  message_type?: string;
+  station_id?: number;
+  intersection_id?: number;
+  security?: string;
+  state?: string;
+  search?: string;
+  start_us?: number;
+  end_us?: number;
+};
+
+export interface Packet {
+  id: Id;
+  received_us: number;
+  receiver: string;
+  topic?: string;
+  state?: string;
+  error?: string;
+  version?: string;
+  message_type?: string;
+  protocol_version?: number;
+  station_id?: number | null;
+  station_type?: number | string | null;
+  security?: string;
+  summary?: string;
+  byte_length?: number;
+  tree?: FieldNode[];
+  locations?: Location[];
+  capture_time?: number;
+  capture_time_source?: string;
+  timestamp_source?: string;
+  notification_preview?: string;
+  link_type?: number | null;
+  frame_length?: number | null;
+}
+
+export interface FieldNode {
+  path: string;
+  name: string;
+  value: unknown;
+  interpretation?: unknown;
+  unit?: string;
+  description?: string;
+  children?: FieldNode[];
+}
+
+export interface Location {
+  latitude: number;
+  longitude: number;
+  role?: string;
+  region?: number;
+  intersection_id?: number;
+  derived?: boolean;
+  source_packet_id?: Id;
+}
+
+export interface Observation extends Location {
+  packet_id: Id;
+  receiver: string;
+  station_id?: number | null;
+  message_type?: string | null;
+  received_us: number;
+}
+
+export interface Group extends Packet {
+  count: number;
+  first_received_us: number;
+  last_received_us: number;
+}
+
+export interface Station extends Group {
+  message_types?: string[];
+  position?: Location & { packet_id: Id; received_us: number };
+}
+
+export interface Page<T> {
+  items: T[];
+  cursor?: Cursor | null;
+  truncated?: boolean;
+}
+
+export interface Rule {
+  enabled: boolean;
+  destination: string;
+  message_types: string[];
+  receiver?: string;
+  station_id?: number;
+  cooldown_seconds: number;
+}
+
+export interface Settings {
+  retention_days?: number | null;
+  reserve_mb?: number;
+  tile_url?: string;
+  tile_attribution?: string;
+  receiver_names?: Record<string, string>;
+  receivers?: string[];
+  notify_rules?: Rule[];
+  notify_companion_actions?: string[];
+}
+
+export interface Receiver {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  status?: string;
+  received_count?: number;
+  last_received_us?: number;
+}
+
+export interface Status {
+  settings?: Settings;
+  warnings?: string[];
+  receivers?: Receiver[];
+  storage_bytes?: number;
+  free_bytes?: number;
+  counters?: Record<string, number>;
+  recording?: boolean | string;
+}
+
+export interface Destination { id: string; name?: string }
+
+export interface Hass {
+  language?: string;
+  config?: { time_zone?: string };
+  callWS<T>(request: Record<string, unknown>): Promise<T>;
+  connection?: {
+    subscribeMessage(callback: (event: { kind?: string }) => void, request: Record<string, unknown>): Promise<() => Promise<void> | void>;
+  };
+}

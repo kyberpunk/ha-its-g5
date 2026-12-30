@@ -1,0 +1,195 @@
+"""Exercise archive transactions, history queries, and map provenance."""
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from custom_components.its_g5.archive import Archive
+
+
+class TestArchive(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "archive.sqlite3"
+        self.open_archive()
+
+    def open_archive(self):
+        self.archive = Archive(self.path)
+        self.addCleanup(self.archive.close)
+
+    def record(self, received_us, receiver="north", payload=b"\x00\xff\x00frame"):
+        return {"received_us": received_us, "receiver": receiver, "topic": f"lab/its/{receiver}/packet", "payload": payload}
+
+    def sample(self, time, *, receiver="north", station=123, message="CAM", locations=(), references=()):
+        packet_id, = self.archive.insert_many((self.record(time, receiver),))
+        self.archive.save_decode(packet_id, {
+            "state": "complete", "version": "test", "message_type": message, "station_id": station,
+            "security": "unsigned", "summary": f"{message} sample", "locations": locations, "references": references,
+        })
+        return packet_id
+
+    def test_duplicates_malformed_and_pending_survive_reopen(self):
+        records = [self.record(2), self.record(2), self.record(1, "south", b"\x00\xfe"), self.record(3, "south", b"")]
+        ids = self.archive.insert_many(records)
+        self.archive.save_decode(ids[2], {"state": "malformed", "error": "truncated"})
+        self.archive.close()
+        self.open_archive()
+
+        self.assertEqual(len(set(ids)), len(records))
+        self.assertEqual([self.archive.detail(packet_id)["payload"] for packet_id in ids], [r["payload"] for r in records])
+        self.assertEqual([row["id"] for row in self.archive.pending()], [ids[0], ids[1], ids[3]])
+        self.assertEqual(self.archive.detail(ids[2])["error"], "truncated")
+        self.assertEqual(self.archive.stats()["decode_states"], {"pending": 3, "malformed": 1})
+
+    def test_transaction_rolls_back_receiver_counts_and_all_decode_changes(self):
+        with self.assertRaises(KeyError):
+            self.archive.insert_many([self.record(1), {"received_us": 2}])
+        self.assertEqual(self.archive.stats()["packet_count"], 0)
+        self.assertEqual(self.archive.receivers(), [])
+
+        packet_id = self.sample(3, locations=[{"role": "station", "latitude": 0, "longitude": 0}])
+        with self.assertRaises(KeyError):
+            self.archive.save_decode(packet_id, {"state": "partial", "references": [{}]})
+        detail = self.archive.detail(packet_id)
+        self.assertEqual(detail["state"], "complete")
+        self.assertEqual(detail["locations"][0]["longitude"], 0)
+        self.assertEqual(self.archive.stats()["decode_states"], {"complete": 1})
+
+    def test_receiver_status_has_independent_timestamp_and_lifetime_count(self):
+        self.archive.record_status("north", False, 10)
+        self.archive.record_status("north", True, 9)
+        self.assertFalse(self.archive.receivers()[0]["online"])
+        self.assertIsNone(self.archive.receivers()[0]["last_received_us"])
+        self.archive.insert_many([self.record(3), self.record(2), self.record(4, "south")])
+        self.archive.expire(4)
+        self.archive.record_status("north", True, 11)
+        north, south = self.archive.receivers()
+        self.assertEqual(north, {
+            "receiver": "north", "first_received_us": 2, "last_received_us": 3,
+            "packet_count": 2, "online": True, "status_received_us": 11,
+        })
+        self.assertIsNone(south["online"])
+        self.assertEqual(self.archive.stats()["packet_count"], 1)
+
+    def test_pagination_groups_and_station_profiles(self):
+        first = self.sample(10, locations=[{"role": "station", "latitude": 50, "longitude": 14}])
+        second, third = self.sample(20), self.sample(20)
+        first_denm = self.sample(19, message="DENM")
+        first_south = self.sample(16, receiver="south")
+        unknown = [self.sample(17, station=None), self.sample(18, station=None)]
+
+        first_page = self.archive.query({"end_us": 21}, 2)
+        self.assertEqual([row["id"] for row in first_page["items"]], [third, second])
+        self.assertNotIn("payload", first_page["items"][0])
+        self.sample(22)
+        second_page = self.archive.query({"end_us": 21}, 3, first_page["cursor"])
+        self.assertEqual([row["id"] for row in second_page["items"]], [first_denm, *reversed(unknown)])
+        groups = self.archive.groups({"end_us": 21}, 1)
+        cam = groups["items"][0]
+        self.assertEqual((cam["id"], cam["count"], cam["first_received_us"], cam["last_received_us"]), (third, 3, 10, 20))
+        remainder = self.archive.groups({"end_us": 21}, 10, groups["cursor"])
+        self.assertEqual([row["id"] for row in remainder["items"]], [first_denm, *reversed(unknown), first_south])
+        profile, south_profile = self.archive.stations({"end_us": 21})["items"]
+        self.assertEqual(profile["count"], 4)
+        self.assertEqual(profile["message_types"], ["CAM", "DENM"])
+        self.assertEqual(profile["position"], {"latitude": 50.0, "longitude": 14.0, "received_us": 10, "packet_id": first})
+        self.assertEqual(south_profile["receiver"], "south")
+        self.assertIsNone(south_profile["position"])
+        self.assertEqual(self.archive.query({"search": "%"})["items"], [])
+        self.assertEqual(len(self.archive.query({"search": "DENM"})["items"]), 1)
+
+    def test_historical_map_matching_and_ambiguity(self):
+        ref = {"kind": "intersection", "region": 3, "intersection_id": 21, "revision": 4}
+
+        def intersection(latitude, **overrides):
+            return {"role": "intersection", "region": 3, "intersection_id": 21, "revision": 4,
+                    "latitude": latitude, "longitude": 14, **overrides}
+
+        first = self.sample(10, station=100, message="MAPEM", locations=[intersection(50), intersection(51, intersection_id=22)])
+        self.sample(12, station=100, message="MAPEM", locations=[intersection(55, revision=5)])
+        self.sample(13, station=101, message="MAPEM", locations=[intersection(56, region=5)])
+        self.sample(14, receiver="south", station=100, message="MAPEM", locations=[intersection(56)])
+        earlier = self.sample(9, message="SPATEM", references=[ref])
+        matched = self.sample(15, message="SPATEM", references=[ref])
+        self.sample(16, station=100, message="MAPEM", locations=[intersection(53)])
+        self.sample(17, station=200, message="MAPEM", locations=[intersection(54)])
+        ambiguous = self.sample(18, message="SPATEM", references=[ref])
+
+        points = self.archive.map_points({"message_type": "SPATEM"}, mode="observations")["items"]
+        self.assertEqual([point["packet_id"] for point in points], [matched])
+        self.assertEqual((points[0]["latitude"], points[0]["source_packet_id"], points[0]["derived"]), (50.0, first, True))
+        found = self.archive.query({"intersection_id": 21, "region": 3, "message_type": "SPATEM"})["items"]
+        self.assertEqual([row["id"] for row in found], [ambiguous, matched, earlier])
+        direct = self.archive.map_points({"message_type": "MAPEM", "end_us": 11})["items"]
+        self.assertEqual({point["intersection_id"] for point in direct}, {21, 22})
+
+    def test_map_uses_latest_position_before_applying_bounds(self):
+        early = self.sample(10, locations=[{"role": "station", "latitude": 50, "longitude": 175}])
+        late = self.sample(12, locations=[{"role": "station", "latitude": 50, "longitude": 14}])
+        event = self.sample(14, message="DENM", locations=[{"role": "event", "latitude": 49, "longitude": -175}])
+        bounds = [170, 45, -170, 55]
+        latest = self.archive.map_points({}, bounds=bounds)["items"]
+        self.assertEqual([point["packet_id"] for point in latest], [event])
+        observations = self.archive.map_points({}, mode="observations", bounds=bounds)["items"]
+        self.assertEqual([point["packet_id"] for point in observations], [event, early])
+        self.assertTrue(self.archive.map_points({}, limit=1, mode="observations")["truncated"])
+        self.assertEqual([point["packet_id"] for point in self.archive.map_points({})["items"]], [event, late])
+
+    def test_large_ids_delete_cascade_backup_and_nonreuse(self):
+        initial = self.sample(1)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'packets'", (2**53,))
+        large = self.sample(2, message="MAPEM", locations=[{
+            "role": "intersection", "latitude": 50, "longitude": 14, "region": 3, "intersection_id": 21,
+        }], references=[{"kind": "intersection", "region": 3, "intersection_id": 21}])
+        self.assertEqual(large, 2**53 + 1)
+        self.assertEqual(self.archive.count_range(1, 3), 2)
+        self.assertEqual(self.archive.delete_range(1, 3, limit=1), 1)
+        self.assertIsNone(self.archive.detail(initial))
+        self.assertEqual(self.archive.query({})["items"][0]["id"], large)
+        backup_path = self.path.with_name("backup.sqlite3")
+        self.archive.backup(backup_path)
+        backup = Archive(backup_path)
+        self.addCleanup(backup.close)
+        self.assertEqual(backup.detail(large)["payload"], self.record(2)["payload"])
+        self.assertEqual(self.archive.expire(3), 1)
+        self.assertEqual(self.archive.map_points({})["items"], [])
+        with sqlite3.connect(self.path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM locations").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM packet_references").fetchone()[0], 0)
+        self.assertGreater(self.sample(3), large)
+
+    def test_delete_preview_excludes_late_arrivals_and_decode_of_deleted_packet(self):
+        first, = self.archive.insert_many((self.record(2),))
+        count, ceiling = self.archive.range_snapshot(0, 100)
+        late, = self.archive.insert_many((self.record(3),))
+        self.assertEqual((count, ceiling), (1, first))
+        self.assertEqual(self.archive.delete_range(0, 100, max_id=ceiling), 1)
+        self.assertFalse(self.archive.save_decode(first, {"state": "complete"}))
+        self.assertTrue(self.archive.contains(late))
+
+    def test_write_probe_and_newer_database_rejection(self):
+        self.archive._db.execute("PRAGMA query_only = ON")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.archive.write_probe()
+        self.assertEqual(self.archive.query({})["items"], [])
+        self.archive._db.execute("PRAGMA query_only = OFF")
+        self.archive.write_probe()
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("PRAGMA user_version = 999")
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "newer ITS-G5 Explorer"):
+            Archive(self.path)
+
+    def test_map_index_migration_preserves_existing_packets(self):
+        packet_id = self.sample(10)
+        self.archive.close()
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP INDEX packets_map_sources")
+            connection.execute("DROP INDEX locations_packet_intersection")
+            connection.execute("PRAGMA user_version = 1")
+        self.open_archive()
+        self.assertEqual(self.archive.detail(packet_id)["payload"], self.record(10)["payload"])
+        self.assertEqual(self.archive.map_points({})["items"], [])
+        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], 2)

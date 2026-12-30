@@ -1,0 +1,50 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up ITS-G5 Explorer",
+        "description": "Set the MQTT topics and archive policy. Use one + level for the receiver ID.",
+        "data": {
+          "packet_topic": "Packet topic pattern",
+          "status_topic": "Status topic pattern (optional)",
+          "receivers": "Included receiver IDs, comma separated (optional)",
+          "retention_days": "Retention in days (0 keeps packets until deleted)",
+          "reserve_mb": "Free disk reserve in MiB"
+        }
+      }
+    },
+    "error": {
+      "mqtt_unavailable": "Set up and connect Home Assistant MQTT first.",
+      "invalid_topic": "Use a topic with one + receiver level and no command segments.",
+      "overlapping_topics": "Packet and status subscriptions must not overlap.",
+      "invalid_settings": "Check the receiver IDs and archive settings."
+    },
+    "abort": {"single_instance_allowed": "ITS-G5 Explorer is already configured."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ITS-G5 Explorer options",
+        "data": {
+          "packet_topic": "Packet topic pattern",
+          "status_topic": "Status topic pattern (optional)",
+          "receivers": "Included receiver IDs, comma separated (optional)",
+          "retention_days": "Retention in days (0 keeps packets until deleted)",
+          "reserve_mb": "Free disk reserve in MiB"
+        }
+      }
+    },
+    "error": {
+      "invalid_topic": "Use a topic with one + receiver level and no command segments.",
+      "overlapping_topics": "Packet and status subscriptions must not overlap.",
+      "invalid_settings": "Check the receiver IDs and archive settings."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "connection": {"name": "Reported connection", "state": {"online": "Online", "offline": "Offline"}},
+      "packet_count": {"name": "Archived packet count"},
+      "last_reception": {"name": "Last packet received"}
+    }
+  }
+}

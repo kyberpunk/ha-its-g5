@@ -1,0 +1,24 @@
+{
+  "domain": "its_g5",
+  "name": "ITS-G5 Explorer",
+  "after_dependencies": [
+    "mqtt"
+  ],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "persistent_notification",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/kyberpunk/ha-its-g5#readme",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/kyberpunk/ha-its-g5/issues",
+  "requirements": [
+    "pycrate==0.8.1"
+  ],
+  "version": "0.1.0"
+}

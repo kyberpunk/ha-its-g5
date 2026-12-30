@@ -1,0 +1,74 @@
+# ITS-G5 Explorer verification
+
+## Reproduce
+
+Standalone tests use Python 3.12 and pytest.
+
+```sh
+uv run --python 3.12 --with pytest --with 'pycrate==0.8.1' --with 'paho-mqtt==2.1.0' python -m pytest -q
+npm --prefix frontend ci
+npm --prefix frontend exec -- playwright install chromium
+npm --prefix frontend run build
+npm --prefix frontend test
+```
+
+Run the isolated Docker acceptance tests from the repository root. The lab binds Home Assistant at loopback port 18123 and MQTT at loopback port 11883. Environment variables `ITS_G5_HA_PORT` and `ITS_G5_MQTT_PORT` can override the host ports. The project keeps its own config volume and creates disposable local HA accounts. The default application topic pattern is `its/+/packet` and the lab publishes under `lab/its/+/packet`.
+
+```sh
+tools/run_lab.sh
+docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py
+docker run --rm --volume "$PWD:/github/workspace:ro" ghcr.io/home-assistant/hassfest
+```
+
+The smoke harness leaves the lab up. Use `docker compose -p its-g5-lab -f compose.lab.yaml stop` to stop it while preserving the lab archive. Use the existing fixture publisher to add more synthetic traffic.
+
+```sh
+uv run --with 'pycrate==0.8.1' --with 'paho-mqtt==2.1.0' python tools/publish_fixtures.py --host 127.0.0.1 --port 11883
+```
+
+For browser acceptance, run the smoke test first, then enable browser onboarding for the disposable lab and run the live browser case.
+
+```sh
+tools/enable_lab_browser.sh
+node tests/lab_browser.mjs
+```
+
+Playwright also accepts a locally installed Chromium via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The browser case opens the desktop sidebar, visits its four tabs, opens a signed packet from a portrait deep link and compares its downloaded bytes to the MQTT sample.
+
+[Desktop map](docs/screenshots/desktop-map.png) · [Mobile packet inspector](docs/screenshots/mobile-packet.png)
+
+## Environments exercised
+
+- Docker Desktop 4.103.0 with Docker Engine 29.10.2. The x86-64 lab had 16 logical CPUs and about 29.38 GiB available to Docker.
+- Home Assistant Container 2026.12.4, Python 3.14.10, SQLite 3.53.4, pycrate 0.8.1 and Mosquitto 2.0.23. The end-to-end subscription used Home Assistant MQTT, with the binary payload supplied to the integration unchanged.
+- Under ARM64 emulation, the matching Home Assistant image installed pycrate 0.8.1 and decoded the synthetic suite with the same classifications. The x86-64 Docker and browser measurements do not establish Raspberry Pi performance.
+- TShark 4.6.9 independently opened the PCAP generated through the Home Assistant download API. It agreed on all nine included ITS message IDs and station IDs. The smoke test also checked the exact PCAP frame bytes and reception timestamp for an inspected CAM.
+- Both Chromium panel tests passed. In one live Home Assistant run, the 1440 × 1000 desktop map was ready 1.68 seconds after login, and the 412 × 915 mobile packet was ready 1.55 seconds after navigation.
+
+## Docker throughput sample
+
+A local publisher sent identical synthetic CAM frames for approximately five seconds per rate. The client polled the authenticated message list every 200 ms. Visibility lag includes the polling interval and is an upper bound on when a packet was queryable.
+
+| Target packets/s | Committed | Dropped | List round-trip p95 | Maximum first visibility lag | Peak sampled pending rows | SQLite and WAL growth |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0 | 3.57 ms | 448 ms | 1 | 78,280 bytes |
+| 10 | 50 | 0 | 5.93 ms | 452 ms | 2 | 918,760 bytes |
+| 50 | 250 | 0 | 31.92 ms | 461 ms | 12 | 3,135,104 bytes |
+
+A separate 30-second run at 50 packets/s committed all 1,500 frames with zero drops. The list round-trip p95 was 42.63 ms, the maximum time to first query visibility was 536 ms, and the ingestion queue reached 14 records. The SQLite main file measured 2,109,440 bytes at the end of the run.
+
+The Home Assistant container used about 395 MiB during local testing, including Home Assistant itself. WAL growth reflects checkpoint timing and is distinct from long-term archive growth.
+
+## Coverage
+
+| Area | Evidence |
+| --- | --- |
+| Configuration and receive | Setup errors for missing MQTT and overlapping topics, two receiver IDs, retained status, ignored retained packet replay, original frame bytes with embedded zeros and invalid UTF-8. |
+| Archive | Exact duplicate BLOBs survive reopening and HA restart. An original packet and its ID also survived a forced container stop. Live reception also resumed after a broker restart. Cursor pagination, grouped counts, station queries, explicit deletion, deletion preview cutoff, retention, migrations, backup snapshot, low-space pause and read continuity covered. |
+| Decoder | Synthetic CAM, DENM, MAPEM, SPATEM, SREM and SSEM using protocol version 2. Includes both signer identifier forms, an encrypted envelope, absent plaintext, malformed and unsupported records, reserved values, field path and unit assertions, and large integer values. Both signer forms remain unverified. |
+| History and map | Latest and observation queries, historical MAPEM attribution for SPATEM, ambiguous or later source exclusion in archive tests, and inspection with tiles disabled. |
+| Downloads | Single-packet original bytes and JSON, multi-packet IEEE 802.11 PCAP, single-use signed download URL, valid integer and bit-string representation, and unauthenticated access rejected. |
+| Notifications and access | Manual local notification for a malformed packet, service call result reporting, disabled and filtered rule behavior, cooldowns and DENM suppression under a test clock, lab traffic excluded from automatic dispatch, configure and download denied for a regular HA user. |
+| Packaging | Bundled panel, local HA brand images, clean setup from the extracted install ZIP in a separate HA Docker instance, and official hassfest with zero invalid integrations. |
+
+Fixture bytes are generated by [tools/fixtures.py](tools/fixtures.py). They include fabricated outer headers, fixed test geometry and fabricated security field values. Coverage describes the exercised schemas and frames. Real receiver framing, additional ASN.1 revisions, OpenTrafficMap, Samsung S24 USB and VPN recovery, long-running Pi performance, real Companion delivery and installation through HACS remain to be verified.

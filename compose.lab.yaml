@@ -1,0 +1,24 @@
+services:
+  ha:
+    image: ${ITS_G5_HA_IMAGE:-ghcr.io/home-assistant/home-assistant:2026.12.4}
+    ports:
+      - "127.0.0.1:${ITS_G5_HA_PORT:-18123}:8123"
+    volumes:
+      - config:/config
+      - ./custom_components/its_g5:/config/custom_components/its_g5:ro
+      - ./tests:/lab/tests:ro
+      - ./tools:/lab/tools:ro
+      - ./custom_components:/lab/custom_components:ro
+    environment:
+      TZ: UTC
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      - broker
+  broker:
+    image: eclipse-mosquitto:2.0
+    ports:
+      - "127.0.0.1:${ITS_G5_MQTT_PORT:-11883}:1883"
+    volumes:
+      - ./tools/mosquitto.lab.conf:/mosquitto/config/mosquitto.conf:ro
+volumes:
+  config:
