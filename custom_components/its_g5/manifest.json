@@ -4,6 +4,9 @@
   "after_dependencies": [
     "mqtt"
   ],
+  "categories": [
+    "vehicles_transport"
+  ],
   "codeowners": [],
   "config_flow": true,
   "dependencies": [
