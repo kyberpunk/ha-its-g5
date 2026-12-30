@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-labelledby="title description">
+  <title id="title">ITS-G5 Explorer system architecture</title>
+  <desc id="description">Vehicles and roadside units broadcast ITS-G5 over 5.9 GHz IEEE 802.11p. An ESP32-C5 receiver connects over USB-OTG to V2X2MAP on an Android phone. The app publishes frames to an MQTT broker, optionally over a VPN. Home Assistant subscribes to the broker and ITS-G5 Explorer stores the frames in SQLite and displays them on an interactive map.</desc>
+
+  <style>
+    svg {
+      --canvas: #f7fafb;
+      --edge: #d3dfe5;
+      --ink: #172d3a;
+      --muted: #446171;
+      --flow: #42606d;
+      --card: #ffffff;
+      --card-edge: #c9d8df;
+      --radio-bg: #fdf4e7;
+      --radio-edge: #e8d6bc;
+      --radio: #8a4c24;
+      --mobile-bg: #e6f4f0;
+      --mobile-edge: #c3ded5;
+      --mobile: #096259;
+      --home-bg: #ebf1fc;
+      --home-edge: #cedbf0;
+      --home: #305389;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --canvas: #111a23;
+        --edge: #344755;
+        --ink: #eff5f8;
+        --muted: #b6c8d1;
+        --flow: #a4bac8;
+        --card: #202e39;
+        --card-edge: #456071;
+        --radio-bg: #2a2420;
+        --radio-edge: #614d3c;
+        --radio: #ffc18c;
+        --mobile-bg: #152b29;
+        --mobile-edge: #375953;
+        --mobile: #86dcc8;
+        --home-bg: #1a283d;
+        --home-edge: #425b7f;
+        --home: #b0ccfd;
+      }
+    }
+    .canvas { fill: var(--canvas); stroke: var(--edge); }
+    .radio-zone { fill: var(--radio-bg); stroke: var(--radio-edge); }
+    .mobile-zone { fill: var(--mobile-bg); stroke: var(--mobile-edge); }
+    .home-zone { fill: var(--home-bg); stroke: var(--home-edge); }
+    .card { fill: var(--card); stroke: var(--card-edge); }
+    .title { fill: var(--ink); font-size: 30px; font-weight: 720; }
+    .zone-label { font-size: 13px; font-weight: 750; letter-spacing: 1.55px; }
+    .radio-text { fill: var(--radio); }
+    .mobile-text { fill: var(--mobile); }
+    .home-text { fill: var(--home); }
+    .node-label { fill: var(--ink); font-size: 16px; font-weight: 700; }
+    .node-detail { fill: var(--muted); font-size: 13px; }
+    .wire-label { fill: var(--ink); font-size: 13px; font-weight: 680; }
+    .wire-detail { fill: var(--muted); font-size: 12px; }
+    .wire { fill: none; stroke: var(--flow); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .arrow { marker-end: url(#arrowhead); }
+    .arrowhead { fill: var(--flow); }
+    .icon { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+    .radio-icon { color: var(--radio); }
+    .mobile-icon { color: var(--mobile); }
+    .home-icon { color: var(--home); }
+    .vpn-badge { fill: var(--canvas); stroke: var(--edge); }
+  </style>
+
+  <defs>
+    <marker id="arrowhead" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0.7 0.6 7.5 4 0.7 7.4Z"/>
+    </marker>
+    <symbol id="car" viewBox="0 0 32 32">
+      <path d="M5 19l2.8-7a3 3 0 0 1 2.8-1.9h10.8a3 3 0 0 1 2.8 1.9l2.8 7M7 25h18a3 3 0 0 0 3-3v-1a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v1a3 3 0 0 0 3 3zm0 0v3m18-3v3M8 21.5h2m12 0h2"/>
+      <path d="M13 6a5 5 0 0 1 6 0M10 3a9 9 0 0 1 12 0"/>
+    </symbol>
+    <symbol id="roadside" viewBox="0 0 32 32">
+      <path d="M4 28h15M11.5 28V18M7 18h9a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2z"/>
+      <circle cx="11.5" cy="7" r="0.9"/>
+      <circle cx="11.5" cy="10.5" r="0.9"/>
+      <circle cx="11.5" cy="14" r="0.9"/>
+      <path d="M22 8a4.5 4.5 0 0 1 0 6m3-8a7.5 7.5 0 0 1 0 10m3-12a10.5 10.5 0 0 1 0 14"/>
+    </symbol>
+    <symbol id="receiver" viewBox="0 0 32 32">
+      <rect x="7" y="7" width="18" height="18" rx="3"/>
+      <rect x="12" y="12" width="8" height="8" rx="1.5"/>
+      <path d="M12 3v4m4-4v4m4-4v4M12 25v4m4-4v4m4-4v4M3 12h4m-4 4h4m-4 4h4m18-8h4m-4 4h4m-4 4h4"/>
+    </symbol>
+    <symbol id="phone" viewBox="0 0 32 32">
+      <rect x="7.5" y="2.5" width="17" height="27" rx="3.5"/>
+      <path d="M13 5.7h6m-5 20.7h4M11 16a7.2 7.2 0 0 1 10 0m-8 2a4.3 4.3 0 0 1 6 0"/>
+      <circle cx="16" cy="20.2" r="0.55"/>
+    </symbol>
+    <symbol id="broker" viewBox="0 0 32 32">
+      <rect x="3.5" y="4" width="25" height="10" rx="3"/>
+      <rect x="3.5" y="18" width="25" height="10" rx="3"/>
+      <path d="M17 9h6m-6 14h6"/>
+      <circle cx="8.5" cy="9" r="0.8"/>
+      <circle cx="8.5" cy="23" r="0.8"/>
+    </symbol>
+    <symbol id="home" viewBox="0 0 32 32">
+      <path d="M3 14.5 16 3l13 11.5M6.5 12v13a2.5 2.5 0 0 0 2.5 2.5h14a2.5 2.5 0 0 0 2.5-2.5V12M16 23.5v-6m0 1-4-4m4 4 4-4"/>
+      <circle cx="11.5" cy="14" r="1.2"/>
+      <circle cx="20.5" cy="14" r="1.2"/>
+    </symbol>
+    <symbol id="database" viewBox="0 0 32 32">
+      <ellipse cx="16" cy="7.5" rx="10" ry="4.5"/>
+      <path d="M6 7.5v17c0 2.5 4.5 4.5 10 4.5s10-2 10-4.5v-17M6 16c0 2.5 4.5 4.5 10 4.5s10-2 10-4.5"/>
+    </symbol>
+    <symbol id="map" viewBox="0 0 32 32">
+      <path d="M25 14l4-1.5v13L21 29l-10-4-8 3.5V15l8-3.5 3.5 1.4M11 12v13m10-3v7"/>
+      <path d="M14 9a6 6 0 0 1 12 0c0 4-6 10-6 10S14 13 14 9z"/>
+      <circle cx="20" cy="9" r="1.4"/>
+    </symbol>
+    <symbol id="lock" viewBox="0 0 32 32">
+      <rect x="6" y="14" width="20" height="14" rx="3"/>
+      <path d="M10 14v-4a6 6 0 0 1 12 0v4m-6 6v3"/>
+    </symbol>
+  </defs>
+
+  <rect class="canvas" x=".5" y=".5" width="1119" height="469" rx="21"/>
+  <text class="title" x="28" y="51">ITS-G5 packet flow</text>
+
+  <rect class="radio-zone" x="24" y="79" width="180" height="364" rx="17"/>
+  <rect class="mobile-zone" x="266" y="79" width="309" height="364" rx="17"/>
+  <rect class="home-zone" x="706" y="79" width="390" height="364" rx="17"/>
+
+  <text class="zone-label radio-text" x="42" y="111">ON THE ROAD</text>
+  <text class="zone-label mobile-text" x="282" y="111">MOBILE RECEIVER</text>
+  <text class="zone-label home-text" x="725" y="111">HOME INFRASTRUCTURE</text>
+
+  <rect class="card" x="42" y="151" width="144" height="100" rx="12"/>
+  <rect class="card" x="42" y="285" width="144" height="105" rx="12"/>
+  <rect class="card" x="281" y="151" width="115" height="165" rx="12"/>
+  <rect class="card" x="455" y="151" width="108" height="165" rx="12"/>
+  <rect class="card" x="726" y="151" width="132" height="165" rx="12"/>
+  <rect class="card" x="920" y="151" width="155" height="165" rx="12"/>
+  <rect class="card" x="767" y="362" width="142" height="60" rx="11"/>
+  <rect class="card" x="923" y="362" width="162" height="60" rx="11"/>
+
+  <g aria-hidden="true">
+    <path class="wire" d="M186 201h22v36M186 338h22V237"/>
+    <path class="wire arrow" d="M208 237h73"/>
+    <path class="wire arrow" d="M396 237h59"/>
+    <path class="wire arrow" d="M563 237h163"/>
+    <path class="wire arrow" d="M858 237h62"/>
+    <path class="wire arrow" d="M998 316v46"/>
+    <path class="wire arrow" d="M998 340H838v22"/>
+
+    <use href="#car" class="icon radio-icon" x="92" y="166" width="44" height="44"/>
+    <use href="#roadside" class="icon radio-icon" x="91" y="300" width="46" height="46"/>
+    <use href="#receiver" class="icon mobile-icon" x="314" y="173" width="49" height="49"/>
+    <use href="#phone" class="icon mobile-icon" x="484" y="173" width="50" height="50"/>
+    <use href="#broker" class="icon home-icon" x="768" y="174" width="48" height="48"/>
+    <use href="#home" class="icon home-icon" x="974" y="173" width="48" height="48"/>
+    <use href="#database" class="icon home-icon" x="782" y="379" width="27" height="27"/>
+    <use href="#map" class="icon home-icon" x="936" y="377" width="29" height="29"/>
+  </g>
+
+  <g text-anchor="middle">
+    <text class="node-label" x="114" y="233">Vehicles</text>
+    <text class="node-label" x="114" y="369">Roadside units</text>
+
+    <text class="wire-label" x="240" y="224">ITS-G5</text>
+    <text class="wire-detail" x="240" y="257">5.9 GHz</text>
+    <text class="wire-detail" x="240" y="273">802.11p</text>
+
+    <text class="node-label" x="338.5" y="264">ESP32-C5</text>
+    <text class="node-detail" x="338.5" y="286">Receiver</text>
+    <text class="wire-label" x="425.5" y="224">USB-OTG</text>
+    <text class="node-label" x="509" y="264">Android</text>
+    <text class="node-detail" x="509" y="286">V2X2MAP</text>
+
+    <text class="wire-label" x="625.5" y="224">MQTT publish</text>
+    <rect class="vpn-badge" x="573" y="253" width="113" height="29" rx="14.5"/>
+    <use href="#lock" class="icon mobile-icon" x="582" y="260" width="15" height="15" aria-hidden="true"/>
+    <text class="wire-detail" x="641" y="272">Optional VPN</text>
+
+    <text class="node-label" x="792" y="264">MQTT broker</text>
+    <text class="wire-label" x="889" y="207">MQTT</text>
+    <text class="wire-detail" x="889" y="224">subscribe</text>
+    <text class="node-label" x="997.5" y="264">Home Assistant</text>
+    <text class="node-detail" x="997.5" y="286">ITS-G5 Explorer</text>
+  </g>
+
+  <text class="node-label" x="820" y="389">SQLite</text>
+  <text class="node-detail" x="820" y="407">Local archive</text>
+  <text class="node-label" x="974" y="389">Map</text>
+  <text class="node-detail" x="974" y="407">Interactive view</text>
+</svg>
