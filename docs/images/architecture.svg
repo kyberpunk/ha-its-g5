@@ -127,7 +127,7 @@
 
   <text class="zone-label radio-text" x="42" y="111">ON THE ROAD</text>
   <text class="zone-label mobile-text" x="282" y="111">MOBILE RECEIVER</text>
-  <text class="zone-label home-text" x="725" y="111">HOME INFRASTRUCTURE</text>
+  <text class="zone-label home-text" x="725" y="111">DATA INFRASTRUCTURE</text>
 
   <rect class="card" x="42" y="151" width="144" height="100" rx="12"/>
   <rect class="card" x="42" y="285" width="144" height="105" rx="12"/>
