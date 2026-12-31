@@ -12,6 +12,7 @@ interface Actions {
   destinations(): Promise<Destination[]>;
   notify(id: Id, destination: string): Promise<{ called: boolean }>;
   link(id: Id): URL;
+  open(id: Id): void;
 }
 
 function metric(label: string, value: string): HTMLElement {
@@ -37,13 +38,25 @@ function tags(packet: Packet): HTMLElement {
   return element('div', { className: 'toolbar tags' }, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }), element('span', { className: 'chip', text: enumText(packet.state) }), element('span', { className: 'chip', text: enumText(packet.security) }));
 }
 
-function coordinates(packet: Packet): HTMLElement | null {
+function coordinates(packet: Packet, actions: Actions): HTMLElement | null {
   if (!packet.locations?.length) return null;
   return element('section', { className: 'inspector-section' }, element('h3', { text: t('coordinates') }),
     element('ul', { className: 'locations' }, ...packet.locations.map(location => {
       const label = location.role === 'event' ? t('event') : location.role === 'intersection' ? t('infrastructure') : t('stationPosition');
-      const provenance = location.derived ? ` · ${t('derived')}${location.source_packet_id ? ` #${location.source_packet_id}` : ''}` : '';
-      return element('li', { text: `${label} · ${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}${provenance}` });
+      const provenance = location.derived ? ` · ${t('derived')}` : '';
+      const row = element('li', { text: `${label} · ${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}${provenance}` });
+      const source = location.source_packet_id;
+      if (location.derived && source != null) {
+        const link = element('a', { text: t('sourceMapem') });
+        link.href = actions.link(source).href;
+        link.addEventListener('click', event => {
+          if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          actions.open(source);
+        });
+        row.append(' · ', link);
+      }
+      return row;
     })));
 }
 
@@ -124,5 +137,5 @@ export function packetView(packet: Packet, actions: Actions): HTMLElement {
       metric(t('receiver'), actions.receiver(packet.receiver)), metric(t('received'), actions.time(packet.received_us)), metric(t('timestampSource'), packet.timestamp_source ?? t('haReceive')),
       metric(t('station'), textValue(packet.station_id)), metric(t('length'), packet.byte_length == null ? t('noRecord') : t('bytes', { count: packet.byte_length })),
       metric(t('topic'), textValue(packet.topic)), metric(t('decoderVersion'), textValue(packet.version)), ...(packet.error ? [metric(t('error'), packet.error)] : [])),
-    coordinates(packet), downloads(packet, actions), sendForm(packet, actions), tree);
+    coordinates(packet, actions), downloads(packet, actions), sendForm(packet, actions), tree);
 }

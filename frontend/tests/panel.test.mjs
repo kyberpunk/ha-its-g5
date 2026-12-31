@@ -57,9 +57,28 @@ const scenario = new URLSearchParams(location.search);
 window.requests = [];
 let invalidate;
 window.invalidate = kind => invalidate?.({ kind });
-const status = { recording: true, storage_bytes: 4096, free_bytes: 102400, receivers: [{ id: 'test-receiver', name: 'Lab' }], settings: { receiver_names: { 'test-receiver': 'Lab' }, retention_days: 30, reserve_mb: 50 } };
+const status = { recording: true, storage_bytes: 4096, free_bytes: 102400, receivers: [{ id: 'test-receiver', name: 'Lab' }],
+  settings: { receiver_names: { 'test-receiver': 'Lab' }, retention_days: 30, reserve_mb: 50, use_default_tiles: !scenario.has('grid') } };
+const observation = { ...packet.locations[0], packet_id: packet.id, received_us: packet.received_us, receiver: packet.receiver,
+  message_type: packet.message_type, station_id: packet.station_id, security: packet.security };
+const intersection = { ...observation, packet_id: '3', message_type: 'MAPEM', role: 'intersection', intersection_id: 42 };
+const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, role: 'intersection', derived: true, source_packet_id: '3' };
+const hazard = { ...observation, packet_id: '5', message_type: 'DENM', longitude: 14.49, role: 'event', denm_origin: 11, denm_sequence: 4 };
+const points = scenario.has('positionless') ? [] : scenario.has('roles') ? [derived, hazard] : [observation, intersection];
+if (scenario.has('wide')) {
+  for (let index = 0; index < 501; index++) points.push({ ...observation, packet_id: String(100 + index) });
+  points.push({ ...intersection, packet_id: '25', latitude: 48.21, longitude: 16.37 });
+}
+let finishExtent;
+window.finishExtent = () => finishExtent?.();
+const isVisible = (point, bounds) => {
+  if (!bounds) return true;
+  const [west, south, east, north] = bounds;
+  return point.latitude >= south && point.latitude <= north &&
+    (west <= east ? point.longitude >= west && point.longitude <= east : point.longitude >= west || point.longitude <= east);
+};
 const hass = {
-  language: 'en', config: { time_zone: 'Europe/Prague',
+  user: { id: scenario.get('user') || 'fixture-user' }, language: 'en', config: { time_zone: 'Europe/Prague',
     ...(scenario.has('home') ? home : { config_source: 'default', latitude: 0, longitude: 0 }) },
   fetchWithAuth(path, options) { return fetch(path, { ...options, headers: { Authorization: 'Bearer fixture' } }); },
   connection: { async subscribeMessage(callback) { invalidate = callback; return () => { invalidate = undefined; }; } },
@@ -68,17 +87,30 @@ const hass = {
     switch (request.type) {
       case 'its_g5/status': return status;
       case 'its_g5/map': {
-        const observation = { ...packet.locations[0], packet_id: packet.id, received_us: packet.received_us, receiver: packet.receiver, message_type: packet.message_type, station_id: packet.station_id };
-        if (request.bounds) {
-          const [west, south, east, north] = request.bounds;
-          if (observation.latitude < south || observation.latitude > north || observation.longitude < west || observation.longitude > east) return { items: [] };
+        const selected = points.filter(point => request.filters.intersection_id == null || request.filters.intersection_id === point.intersection_id);
+        if (request.extent_only) {
+          if (scenario.has('delayed')) await new Promise(resolve => { finishExtent = resolve; });
+          const latitudes = selected.map(point => point.latitude);
+          const longitudes = selected.map(point => point.longitude);
+          return { items: [], extent: selected.length ? { south: Math.min(...latitudes), west: Math.min(...longitudes),
+            north: Math.max(...latitudes), east: Math.max(...longitudes) } : null };
         }
-        return { items: [observation, { ...observation, packet_id: '3', message_type: 'MAPEM', role: 'intersection' }] };
+        const visible = selected.filter(point => isVisible(point, request.bounds));
+        return { items: visible.slice(0, request.limit), total: visible.length, truncated: visible.length > request.limit,
+          has_locations: selected.length > 0, has_positions: selected.length > 0 };
       }
       case 'its_g5/groups': return { items: [group, positionless] };
       case 'its_g5/list': return { items: request.filters.station_id === 7 ? [packet] : [packet, positionless] };
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
-      case 'its_g5/detail': if (request.packet_id === packet.id) return packet; throw { code: 'not_found' };
+      case 'its_g5/detail':
+        if (request.packet_id === packet.id) return packet;
+        if (scenario.has('roles') && request.packet_id === derived.packet_id) {
+          return { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing', locations: [derived] };
+        }
+        if (scenario.has('roles') && request.packet_id === intersection.packet_id) {
+          return { ...packet, id: intersection.packet_id, message_type: 'MAPEM', summary: 'Synthetic source geometry', locations: [intersection] };
+        }
+        throw { code: 'not_found' };
       case 'its_g5/destinations': return { items: [{ id: 'test', name: 'Fake destination' }] };
       case 'its_g5/notify': return { called: true };
       case 'its_g5/download': return { url: '/original', filename: 'original.bin' };
@@ -110,15 +142,18 @@ async function runBrowser(work) {
 
 test('mobile map, packet inspection, notifications, and byte download', async () => {
   await runBrowser(async (browser, url) => {
-    const page = await browser.newPage({ viewport: { width: 385, height: 820 }, isMobile: true, hasTouch: true });
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
     const errors = [];
     page.on('pageerror', error => errors.push(error));
     await page.goto(url);
     await page.getByText('Positionless packet').waitFor();
+    await page.getByLabel('Map mode').selectOption('observations');
     await page.getByRole('button', { name: '2 observations', exact: true }).click();
     const mapChoices = page.locator('.pick');
-    await mapChoices.getByText('MAPEM', { exact: false }).waitFor();
-    await mapChoices.locator('.pick-row').filter({ hasText: 'CAM' }).getByRole('button', { name: 'Inspect packet', exact: true }).click();
+    await mapChoices.getByText(/MAPEM/).waitFor();
+    await mapChoices.getByLabel('Find a report').fill('CAM');
+    assert.equal(await mapChoices.locator('.pick-row').count(), 1);
+    await mapChoices.getByRole('button', { name: 'Inspect packet', exact: true }).click();
     const inspector = page.getByRole('dialog');
     await inspector.getByText('Signed · unverified').waitFor();
     assert.ok(page.url().endsWith(`/packet/${packet.id}`));
@@ -136,7 +171,12 @@ test('mobile map, packet inspection, notifications, and byte download', async ()
     const download = await incoming;
     assert.equal(download.suggestedFilename(), 'original.bin');
     assert.deepEqual(await readFile(await download.path()), Buffer.from([0, 1, 0, 255]));
-    await page.getByRole('button', { name: 'Close packet inspector' }).click();
+    await page.goBack();
+    await inspector.waitFor({ state: 'hidden' });
+    await expectFocus(mapChoices.getByRole('button', { name: 'Inspect packet' }));
+    await page.keyboard.press('Escape');
+    await mapChoices.waitFor({ state: 'hidden' });
+    await expectFocus(page.getByRole('button', { name: '2 observations', exact: true }));
     await page.getByText('Positionless packet').waitFor();
     await page.goto(`${url}/packet/99`);
     await page.getByText('This packet has expired or is no longer in the archive.').waitFor();
@@ -150,7 +190,7 @@ test('desktop filters, grouped expansion, stations, and settings', async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, colorScheme: 'dark' });
     await page.goto(url);
     await page.getByRole('navigation').getByRole('button', { name: 'Messages' }).click();
-    await page.getByText('Filters', { exact: true }).click();
+    await page.locator('.filter-area summary').click();
     await page.getByLabel('Decode state').selectOption('complete');
     await page.getByRole('button', { name: 'Apply filters' }).click();
     await page.getByRole('button', { name: 'Show group CAM 7' }).click();
@@ -176,14 +216,15 @@ test('default tiles use the Home Assistant proxy and the grid disables tile requ
       if (request.url().includes('/api/map_tiles/raster/')) tileRequests.push(request.url());
     });
     const nav = page.getByRole('navigation');
-    const tiles = page.locator('.map-tiles img');
+    const map = page.getByRole('region', { name: 'Packet observations map' });
     const openTileSettings = async () => {
       await nav.getByRole('button', { name: 'Settings' }).click();
       return page.locator('.settings-card').filter({ has: page.getByRole('heading', { name: 'Map tiles' }) });
     };
     await page.goto(url);
     await page.getByRole('link', { name: '© OpenStreetMap contributors' }).waitFor();
-    await page.waitForFunction(() => Array.from(document.querySelector('its-g5-panel').shadowRoot.querySelectorAll('.map-tiles img')).some(image => image.naturalWidth > 0));
+    await map.locator('img').first().waitFor();
+    await page.waitForFunction(() => Array.from(document.querySelector('its-g5-panel').shadowRoot.querySelectorAll('[aria-label="Packet observations map"] img')).some(image => image.naturalWidth > 0));
     assert.ok(tileRequests.length > 0);
 
     let settings = await openTileSettings();
@@ -196,7 +237,7 @@ test('default tiles use the Home Assistant proxy and the grid disables tile requ
     await nav.getByRole('button', { name: 'Map', exact: true }).click();
     await page.locator('.map-credit').getByText('Coordinate grid').waitFor();
     await page.getByRole('button', { name: 'Zoom out' }).click();
-    assert.equal(await tiles.count(), 0);
+    assert.equal(await map.locator('img').count(), 0);
     assert.equal(tileRequests.length, oldRequestCount);
 
     settings = await openTileSettings();
@@ -209,7 +250,11 @@ test('default tiles use the Home Assistant proxy and the grid disables tile requ
     const customRequest = page.waitForRequest('https://custom.example/**');
     await nav.getByRole('button', { name: 'Map', exact: true }).click();
     assert.equal((await customRequest).headers().authorization, undefined);
-    await page.locator('.map-credit').getByText('Custom tile credit').waitFor();
+    await page.getByText('Custom tile credit').waitFor();
+    assert.equal(tileRequests.length, oldRequestCount);
+    await page.goto(url + '?grid');
+    await page.getByText('Coordinate grid').waitFor();
+    await map.waitFor();
     assert.equal(tileRequests.length, oldRequestCount);
     await page.close();
   });
@@ -240,10 +285,10 @@ test('default view uses Home Assistant or Prague when device location is blocked
     await page.getByText('Device location unavailable. Showing your Home Assistant location.', { exact: false }).waitFor();
     assert.equal(await page.evaluate(() => window.locationRequests), 1);
     await page.getByRole('button', { name: 'Fit points' }).click();
-    await page.getByRole('button', { name: '2 observations', exact: true }).waitFor();
-    assert.ok((await page.evaluate(() => window.requests)).some(request => request.type === 'its_g5/map' && !request.bounds));
+    await page.getByRole('button', { name: '2 positions', exact: true }).waitFor();
+    assert.ok((await page.evaluate(() => window.requests)).some(request => request.type === 'its_g5/map' && request.extent_only && !request.bounds));
 
-    await page.goto(url);
+    await page.goto(url + '?user=unconfigured-home');
     await waitForLocalMap(page, { latitude: 50.0755, longitude: 14.4378 }, 0.5);
     await page.getByRole('button', { name: 'My location' }).click();
     await page.getByText('Device location unavailable. Showing Prague as the default view.', { exact: false }).waitFor();
@@ -257,19 +302,165 @@ test('granted device location takes precedence and the Home Assistant theme cont
       permissions: ['geolocation'], colorScheme: 'light' });
     await page.goto(url + '?home');
     await waitForLocalMap(page, device, 0.14);
-    assert.equal(await page.getByRole('button', { name: '2 observations', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '2 positions', exact: true }).count(), 0);
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--ha-color-fill-primary-loud-resting', '#7446a7');
       document.documentElement.style.setProperty('--app-header-background-color', '#302941');
       window.setThemeMode(true);
     });
-    const tiles = page.locator('.default-tiles');
-    assert.match(await tiles.evaluate(layer => getComputedStyle(layer).filter), /invert/);
+    const panel = page.locator('its-g5-panel');
+    assert.equal(await panel.evaluate(node => getComputedStyle(node).colorScheme), 'dark');
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: 'Apply filters' }).evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(116, 70, 167)');
     assert.equal(await page.locator('its-g5-panel header').evaluate(header => getComputedStyle(header).backgroundColor), 'rgb(48, 41, 65)');
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.evaluate(() => window.setThemeMode(false));
-    assert.equal(await tiles.evaluate(layer => getComputedStyle(layer).filter), 'none');
+    assert.equal(await panel.evaluate(node => getComputedStyle(node).colorScheme), 'light');
+    await page.close();
+  });
+});
+
+async function expectFocus(control) {
+  await control.evaluate(node => {
+    if (node.getRootNode().activeElement !== node) throw Error(`Focus was not restored to ${node.textContent}`);
+  });
+}
+
+async function currentViewport(page) {
+  return page.evaluate(() => window.requests.filter(request => request.type === 'its_g5/map' && request.bounds).at(-1)?.bounds);
+}
+
+function center(bounds) {
+  const [west, south, east, north] = bounds;
+  return [(west + east) / 2, (south + north) / 2];
+}
+
+test('drawer and filter sheet remain usable on narrow landscape and close with Back or Escape', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 790, height: 390 }, isMobile: true, hasTouch: true });
+    await page.goto(url + '?grid');
+    const map = page.getByRole('region', { name: 'Packet observations map' });
+    const drawer = page.getByRole('region', { name: 'Packets' });
+    const filters = page.getByRole('button', { name: 'Filters', exact: true });
+    await map.waitFor();
+    assert.equal(await drawer.getAttribute('data-size'), 'preview');
+    await drawer.getByRole('button', { name: 'Expand packet drawer' }).click();
+    assert.equal(await drawer.getAttribute('data-size'), 'expanded');
+    await page.goBack();
+    assert.equal(await drawer.getAttribute('data-size'), 'preview');
+    await expectFocus(drawer.getByRole('button', { name: 'Expand packet drawer' }));
+    await drawer.getByRole('button', { name: 'Collapse packet drawer' }).click();
+    assert.equal(await drawer.getAttribute('data-size'), 'collapsed');
+    await drawer.getByRole('button', { name: 'Expand packet drawer' }).click();
+    await filters.click();
+    const sheet = page.getByRole('dialog', { name: 'Filters' });
+    await sheet.getByLabel('Intersection ID').fill('42');
+    await sheet.getByRole('button', { name: 'Apply filters' }).click();
+    await sheet.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Filters (1)', exact: true }).waitFor();
+    await page.getByRole('button', { name: /Intersection location.*MAPEM/ }).click();
+    const pick = page.getByRole('region', { name: 'Intersection 42' });
+    await pick.getByRole('button', { name: 'Related messages' }).waitFor();
+    await page.keyboard.press('Escape');
+    await pick.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Expand map' }).click();
+    await page.getByRole('button', { name: 'Exit expanded map' }).waitFor();
+    await page.getByRole('button', { name: 'Exit expanded map' }).click();
+    await page.getByRole('button', { name: 'Expand map' }).waitFor();
+    assert.ok((await map.boundingBox()).height > 90);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.close();
+  });
+});
+
+test('Fit points uses the full extent, and a delayed extent cannot undo a new pan', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
+    await page.goto(url + '?grid&wide&delayed');
+    await page.getByText('Showing 500 of 503 positions.').waitFor();
+    const map = page.getByRole('region', { name: 'Packet observations map' });
+    const fit = page.getByRole('button', { name: 'Fit points', exact: true });
+    await fit.click();
+    await page.waitForFunction(() => window.requests.some(request => request.extent_only));
+    await map.press('ArrowRight');
+    await page.waitForFunction(() => window.requests.filter(request => request.bounds).length > 1);
+    const panned = await currentViewport(page);
+    await page.evaluate(() => window.finishExtent());
+    await page.getByText('Showing 500 of 503 positions.').waitFor();
+    assert.deepEqual(await currentViewport(page), panned);
+    await fit.click();
+    await page.waitForFunction(() => window.requests.filter(request => request.extent_only).length === 2);
+    await page.evaluate(() => window.finishExtent());
+    await waitForLocalMap(page, device, 24);
+    await page.close();
+  });
+});
+
+test('a manually chosen viewport survives reload for the same Home Assistant user', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
+    await page.goto(url + '?grid&user=owner');
+    await waitForLocalMap(page, { latitude: 50.0755, longitude: 14.4378 }, 0.5);
+    const map = page.getByRole('region', { name: 'Packet observations map' });
+    const initial = await currentViewport(page);
+    await map.press('ArrowRight');
+    await map.press('ArrowRight');
+    await page.waitForFunction(west => window.requests.some(request => request.bounds?.[0] > west + 0.02), initial[0]);
+    const moved = await currentViewport(page);
+    await page.reload();
+    await page.waitForFunction(west => window.requests.some(request => request.bounds?.[0] > west + 0.02), initial[0]);
+    assert.deepEqual(center(await currentViewport(page)), center(moved));
+    await page.goto(url + '?grid&user=guest');
+    await waitForLocalMap(page, { latitude: 50.0755, longitude: 14.4378 }, 0.5);
+    assert.ok(Math.abs(center(await currentViewport(page))[0] - 14.4378) < 0.001);
+    await page.goto(url + '?grid&user=owner');
+    await page.getByRole('button', { name: 'Reset map view' }).click();
+    await page.waitForFunction(() => window.requests.some(request => request.bounds && Math.abs((request.bounds[0] + request.bounds[2]) / 2 - 14.4378) < 0.001));
+    await page.close();
+  });
+});
+
+test('the coordinate grid distinguishes packets without coordinates from off-screen positions', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage();
+    await page.goto(url + '?grid&positionless');
+    await page.getByText('Packets received without usable positions.').waitFor();
+    await page.getByText('Positionless packet').waitFor();
+    await page.goto(url + '?grid&home');
+    await page.getByText('No markers in this area.').waitFor();
+    await page.close();
+  });
+});
+
+test('derived positions link to source geometry and DENM reports open their action history', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
+    await page.goto(url + '?grid&roles');
+    const marker = page.getByRole('button', { name: /Derived from MAPEM.*SPATEM/ });
+    await marker.click();
+    const markerDetails = page.getByRole('region', { name: 'Intersection 42' });
+    await markerDetails.getByText(/Derived from MAPEM.*Signed · unverified/).waitFor();
+    await markerDetails.getByRole('button', { name: 'Inspect packet' }).click();
+    const inspector = page.getByRole('dialog');
+    await inspector.getByText('Synthetic signal timing').waitFor();
+    await inspector.getByRole('link', { name: 'Source MAPEM' }).click();
+    await inspector.getByText('Synthetic source geometry').waitFor();
+    await inspector.getByRole('button', { name: 'Close packet inspector' }).click();
+    await inspector.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await markerDetails.waitFor({ state: 'hidden' });
+
+    const viewport = await currentViewport(page);
+    await page.getByRole('button', { name: /Event location.*DENM/ }).click();
+    await page.getByRole('region', { name: /Event location.*11\/4/ }).getByRole('button', { name: 'Related messages' }).click();
+    await page.waitForFunction(() => window.requests.some(request => request.type === 'its_g5/groups' &&
+      request.filters.denm_origin === 11 && request.filters.denm_sequence === 4));
+    assert.equal(await page.getByLabel('DENM originating station').inputValue(), '11');
+    assert.equal(await page.getByLabel('DENM sequence number').inputValue(), '4');
+    const requestCount = await page.evaluate(() => window.requests.length);
+    await page.getByRole('navigation').getByRole('button', { name: 'Map', exact: true }).click();
+    await page.waitForFunction(count => window.requests.slice(count).some(request => request.type === 'its_g5/map' && request.bounds), requestCount);
+    assert.deepEqual(center(await currentViewport(page)), center(viewport));
     await page.close();
   });
 });

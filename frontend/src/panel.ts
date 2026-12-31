@@ -1,13 +1,17 @@
-import { Cursor, Destination, Filters, Group, Hass, Id, Observation, Packet, Page, Settings, Station, Status, Tab } from './contracts';
+import { Cursor, Destination, Filters, Group, Hass, Id, MapPage, Observation, Packet, Page, Settings, Station, Status, Tab } from './contracts';
 import { button, element, input, labeled, select } from './dom';
 import { duration, errorText, identifier, localInput, localTime, messageTypes } from './format';
 import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
 import { settingsView } from './settings-view';
 import { enumText, t } from './strings';
+import { SurfaceHistory } from './surfaces';
 import css from './styles.css';
 
 const PAGE = 45;
+const MAP_PAGE = 500;
+const MAP_FRESHNESS_REFRESH_MS = 15_000;
+const DRAWER_SIZES = ['collapsed', 'preview', 'expanded'] as const;
 const MAX_SELECT = 100;
 const TABS: Tab[] = ['map', 'messages', 'stations', 'settings'];
 const ranges = [['live', t('live')], ['last15', t('last15')], ['lastHour', t('lastHour')], ['lastDay', t('lastDay')], ['lastWeek', t('lastWeek')], ['custom', t('custom')]] as [string, string][];
@@ -30,10 +34,30 @@ class ItsG5Panel extends HTMLElement {
   private readonly content = element('main');
   private readonly list = element('div', { className: 'results' });
   private readonly selection = element('div', { className: 'selection toolbar' });
+  private readonly mapWorkspace = element('section', { className: 'map-workspace' });
+  private readonly mapCanvas = element('div', { className: 'map-canvas' });
+  private readonly mapToolbar = element('div', { className: 'map-toolbar' });
   private readonly mapChoices = element('div', { className: 'map-choices' });
+  private readonly legend = element('div', { className: 'legend map-overlay' });
+  private readonly mapFeedback = element('div', { className: 'map-feedback' });
+  private readonly packetDrawer = element('section', { className: 'packet-drawer' });
+  private readonly drawerHeading = element('h2', { text: t('count') });
+  private readonly drawerBody = element('div', { className: 'drawer-body' });
+  private readonly drawerActions = element('div', { className: 'drawer-actions toolbar' });
+  private readonly drawerCollapse = button('⌄', () => this.resizeDrawer(-1), 'drawer-button');
+  private readonly drawerExpand = button('⌃', () => this.resizeDrawer(1), 'drawer-button');
+  private readonly mapPeriod = select(ranges, 'live');
+  private readonly mapMode = select([['latest', t('latest')], ['observations', t('observations')]], 'latest');
+  private readonly mapFilter = button(t('filter'), () => this.openFilter());
+  private readonly mapLegend = button(t('legend'), () => this.toggleLegend());
+  private readonly filterDialog = element('dialog', { className: 'map-filter' });
+  private readonly filterDialogBody = element('div', { className: 'map-filter-body' });
+  private readonly surfaces = new SurfaceHistory();
+  private readonly toolbarObserver = new ResizeObserver(() => this.layoutMap());
   private readonly resultStatus = element('p', { className: 'form-note result-note' });
   private readonly map = new TrafficMap(() => this.scheduleMap(), points => this.explore(points),
-    async (path, signal) => this.hassState!.fetchWithAuth(path, { signal }));
+    async (path, signal) => this.hassState!.fetchWithAuth(path, { signal }),
+    () => { void this.fitMap(); }, () => this.toggleExpandedMap());
   private readonly inspector = element('dialog', { className: 'inspector' });
   private readonly inspectorTitle = element('h2');
   private readonly inspectorBody = element('div', { className: 'inspector-body' });
@@ -42,6 +66,19 @@ class ItsG5Panel extends HTMLElement {
   private readonly tabButtons = new Map<Tab, HTMLButtonElement>();
   private readonly onVisibility = () => this.visibilityChanged();
   private readonly onLocation = () => this.openFromLocation();
+  private readonly onBack = () => {
+    this.surfaces.navigate();
+    this.openFromLocation();
+  };
+  private readonly onMapKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || this.inspector.open || this.filterDialog.open || !this.surfaces.top) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.surfaces.close(this.surfaces.top);
+  };
+  private readonly onFullscreen = () => {
+    if (this.expanded && this.nativeFullscreen && document.fullscreenElement !== this) this.surfaces.close('fullscreen');
+  };
   private readonly visibilityObserver = new IntersectionObserver(entries => {
     this.onScreen = entries[0]?.isIntersecting ?? false;
     this.visibilityChanged();
@@ -55,9 +92,15 @@ class ItsG5Panel extends HTMLElement {
   private customEnd = '';
   private filters: Filters = {};
   private grouped = true;
-  private paused = false;
+  private pausedAt?: number;
   private paged = false;
-  private listExpanded = true;
+  private drawerSize = 1;
+  private expanded = false;
+  private nativeFullscreen = false;
+  private pendingMapFit = false;
+  private fitSequence = 0;
+  private mapResult?: MapPage;
+  private mapFailed = false;
   private onScreen = false;
   private rows: (Packet | Group | Station)[] = [];
   private cursor?: Cursor | null;
@@ -66,10 +109,12 @@ class ItsG5Panel extends HTMLElement {
   private packetSequence = 0;
   private timer?: number;
   private mapTimer?: number;
+  private freshnessTimer?: number;
   private unsubscribe?: () => Promise<void> | void;
   private subscribing = false;
   private packetId?: string;
   private returnFocus?: HTMLElement;
+  private returnMapFocus?: HTMLElement;
 
   constructor() {
     super();
@@ -85,14 +130,17 @@ class ItsG5Panel extends HTMLElement {
     }
     this.resultStatus.setAttribute('role', 'status');
     this.warnings.setAttribute('aria-live', 'polite');
+    this.warnings.className = 'warnings';
     this.inspectorTitle.id = 'packet-title';
     this.inspector.setAttribute('aria-labelledby', this.inspectorTitle.id);
     const close = button('×', () => this.closeInspector(), 'close');
     close.setAttribute('aria-label', t('close'));
     this.inspector.append(element('div', { className: 'inspector-head' }, this.inspectorTitle, close), this.inspectorBody);
     this.inspector.addEventListener('cancel', event => { event.preventDefault(); this.closeInspector(); });
-    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.inspector);
+    this.setupMapWorkspace();
+    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.filterDialog, this.inspector);
     this.root.append(style, this.frame);
+    this.root.addEventListener('keydown', event => this.onMapKey(event as KeyboardEvent));
     this.buildTab();
   }
 
@@ -102,6 +150,7 @@ class ItsG5Panel extends HTMLElement {
     const first = !this.hassState;
     const changed = this.hassState?.connection !== hass.connection;
     this.hassState = hass;
+    this.map.setStorageScope((hass as Hass & { user?: { id?: string } }).user?.id);
     this.map.setHome(hass.config?.latitude, hass.config?.longitude);
     const themeMode = hass.themes == null ? null : hass.themes.darkMode ? 'dark' : 'light';
     if (themeMode !== this.getAttribute('theme-mode')) {
@@ -113,25 +162,34 @@ class ItsG5Panel extends HTMLElement {
   }
 
   connectedCallback(): void {
-    if (this.tab === 'map') this.map.mount();
+    if (this.tab === 'map' && this.status) this.map.mount();
     this.visibilityObserver.observe(this);
-    window.addEventListener('popstate', this.onLocation);
+    this.toolbarObserver.observe(this.mapToolbar);
+    window.addEventListener('popstate', this.onBack);
     window.addEventListener('location-changed', this.onLocation);
     document.addEventListener('visibilitychange', this.onVisibility);
+    document.addEventListener('fullscreenchange', this.onFullscreen);
   }
 
   disconnectedCallback(): void {
     this.visibilityObserver.disconnect();
     this.onScreen = false;
     this.map.unmount();
-    window.removeEventListener('popstate', this.onLocation);
+    this.toolbarObserver.disconnect();
+    this.fitSequence++;
+    this.mapSequence++;
+    this.querySequence++;
+    window.removeEventListener('popstate', this.onBack);
     window.removeEventListener('location-changed', this.onLocation);
     document.removeEventListener('visibilitychange', this.onVisibility);
+    document.removeEventListener('fullscreenchange', this.onFullscreen);
     this.visibilityChanged();
   }
 
   private get visible(): boolean { return Boolean(this.hassState && this.isConnected && this.onScreen && !document.hidden); }
-  private get canRefresh(): boolean { return this.range === 'live' && !this.paused && !this.paged && !this.openGroups.size && !this.packetId; }
+  private get paused(): boolean { return this.pausedAt != null; }
+  private get canRefreshMap(): boolean { return this.range === 'live' && !this.paused && !this.packetId; }
+  private get canRefresh(): boolean { return this.canRefreshMap && !this.paged && !this.openGroups.size; }
 
   private call<T>(name: string, request: Record<string, unknown> = {}): Promise<T> {
     return this.hassState?.callWS<T>({ type: `its_g5/${name}`, ...request }) ?? Promise.reject(Error(t('failed')));
@@ -147,6 +205,8 @@ class ItsG5Panel extends HTMLElement {
       this.stopSubscription();
       clearTimeout(this.timer);
       clearTimeout(this.mapTimer);
+      clearInterval(this.freshnessTimer);
+      this.freshnessTimer = undefined;
       this.timer = undefined;
       this.mapTimer = undefined;
       return;
@@ -154,7 +214,10 @@ class ItsG5Panel extends HTMLElement {
     void this.subscribe();
     void this.loadStatus();
     if (this.canRefresh || !this.rows.length) void this.refresh();
-    if (this.tab === 'map') this.map.mount();
+    if (this.tab === 'map' && this.status) this.map.mount();
+    this.freshnessTimer ??= window.setInterval(() => {
+      if (this.tab === 'map' && this.mode === 'latest' && this.canRefreshMap) void this.loadMap();
+    }, MAP_FRESHNESS_REFRESH_MS);
     this.openFromLocation();
   }
 
@@ -169,6 +232,7 @@ class ItsG5Panel extends HTMLElement {
           this.timer = undefined;
           if (event.kind === 'status' || this.tab === 'settings') void this.loadStatus();
           if (this.canRefresh && this.tab !== 'settings') void this.refresh();
+          else if (this.tab === 'map' && this.canRefreshMap) void this.loadMap();
         }, 800);
       }, { type: 'its_g5/subscribe' });
       if (this.visible && this.hassState?.connection === connection) this.unsubscribe = stop;
@@ -184,6 +248,9 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private switchTab(tab: Tab): void {
+    if (tab === this.tab) return;
+    this.surfaces.closeAll();
+    if (this.tab === 'map') this.map.unmount();
     this.tab = tab;
     this.paged = false;
     this.openGroups.clear();
@@ -191,73 +258,226 @@ class ItsG5Panel extends HTMLElement {
     this.cursor = undefined;
     this.querySequence++;
     this.mapSequence++;
-    if (tab !== 'map') this.map.unmount();
+    this.fitSequence++;
+    clearTimeout(this.mapTimer);
     this.buildTab();
+    this.tabButtons.get(tab)?.focus({ preventScroll: true });
     void this.refresh();
   }
 
   private buildTab(): void {
     for (const [tab, control] of this.tabButtons) control.setAttribute('aria-current', tab === this.tab ? 'page' : 'false');
-    this.filterArea.hidden = this.tab === 'settings';
-    if (this.tab !== 'settings') this.buildFilters();
+    this.frame.dataset.view = this.tab;
+    this.filterArea.hidden = this.tab === 'map' || this.tab === 'settings';
+    if (!this.filterArea.hidden) this.buildFilters();
     this.content.replaceChildren();
-    this.mapChoices.replaceChildren();
     this.resultStatus.textContent = '';
     if (this.tab === 'settings') {
       this.buildSettings();
       return;
     }
     if (this.tab === 'map') {
-      const latest = button(t('latest'), () => this.switchMode('latest'));
-      latest.setAttribute('aria-pressed', String(this.mode === 'latest'));
-      const observations = button(t('observations'), () => this.switchMode('observations'));
-      observations.setAttribute('aria-pressed', String(this.mode === 'observations'));
-      const legend = element('div', { className: 'legend' }, ...([
-        ['station', '●', t('stationPosition')], ['event', '◆', t('event')], ['infrastructure', '■', t('infrastructure')], ['derived', '◇', t('derived')],
-      ]).map(([kind, symbol, label]) => element('span', {}, element('span', { className: `key ${kind}`, text: symbol }), label)));
-      this.content.append(element('section', { className: 'card map-card' }, element('div', { className: 'bar' }, element('h2', { text: t('map') }), element('div', { className: 'segments' }, latest, observations)), this.map.root, legend), this.mapChoices);
-      this.map.mount();
+      this.content.append(this.mapWorkspace);
+      this.drawerBody.append(this.selection, this.resultStatus, this.list);
+      this.drawerActions.replaceChildren(this.listActions());
+      this.syncMapToolbar();
+      this.updateDrawer();
+      if (this.isConnected && this.status) this.map.mount();
+    } else {
+      this.content.append(element('section', { className: 'card list-card' },
+        element('div', { className: 'bar' }, element('h2', { text: t(this.tab) }), this.listActions()), this.selection, this.resultStatus, this.list));
     }
-    const name = this.tab === 'stations' ? t('stations') : t('messages');
-    const toggleList = button(this.listExpanded ? t('hideMessages') : t('showMessages'), () => {
-      this.listExpanded = !this.listExpanded;
-      this.list.hidden = !this.listExpanded;
-      toggleList.textContent = this.listExpanded ? t('hideMessages') : t('showMessages');
-      toggleList.setAttribute('aria-expanded', String(this.listExpanded));
-    });
-    toggleList.setAttribute('aria-expanded', String(this.listExpanded));
+    this.renderRows();
+  }
+
+  private listActions(): HTMLElement {
     const grouped = button(t('groups'), () => this.switchGrouping(true));
     grouped.setAttribute('aria-pressed', String(this.grouped));
     const individual = button(t('packets'), () => this.switchGrouping(false));
     individual.setAttribute('aria-pressed', String(!this.grouped));
     const pause = button(this.paused ? t('resume') : t('pause'), () => {
-      this.paused = !this.paused;
+      this.pausedAt = this.paused ? undefined : Date.now() * 1000;
       pause.setAttribute('aria-pressed', String(this.paused));
       pause.textContent = this.paused ? t('resume') : t('pause');
       if (!this.paused) void this.reload();
     });
     pause.setAttribute('aria-pressed', String(this.paused));
-    this.list.hidden = this.tab === 'map' && !this.listExpanded;
-    const actions = element('div', { className: 'toolbar' }, this.tab === 'map' ? toggleList : null,
-      this.tab !== 'stations' ? element('div', { className: 'segments' }, grouped, individual) : null, pause, button(t('refresh'), () => { void this.reload(); }));
-    this.content.append(element('section', { className: 'card list-card' }, element('div', { className: 'bar' }, element('h2', { text: name }), actions), this.selection, this.resultStatus, this.list));
-    this.renderRows();
+    return element('div', { className: 'toolbar' }, this.tab !== 'stations' ? element('div', { className: 'segments' }, grouped, individual) : null,
+      pause, button(t('refresh'), () => {
+        if (this.paused) this.pausedAt = Date.now() * 1000;
+        void this.reload();
+      }));
   }
 
   private switchGrouping(grouped: boolean): void {
     if (this.grouped === grouped) return;
     this.grouped = grouped;
-    this.switchTab(this.tab);
+    const holder = this.tab === 'map' ? this.drawerActions : this.content.querySelector('.bar');
+    if (holder) {
+      const current = holder.querySelector('.toolbar');
+      const actions = this.listActions();
+      current?.replaceWith(actions);
+      actions.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll: true });
+    }
+    void this.reload();
   }
 
-  private switchMode(mode: 'latest' | 'observations'): void {
-    if (this.mode === mode) return;
-    this.mode = mode;
-    this.switchTab(this.tab);
+  private setupMapWorkspace(): void {
+    this.mapPeriod.setAttribute('aria-label', t('received'));
+    this.mapPeriod.addEventListener('change', () => {
+      if (this.mapPeriod.value === 'custom') {
+        this.openFilter(true);
+        this.syncMapToolbar();
+      } else {
+        this.applyFilters(this.filters, this.mapPeriod.value, this.customStart, this.customEnd);
+      }
+    });
+    this.mapMode.setAttribute('aria-label', t('mapMode'));
+    this.mapMode.addEventListener('change', () => {
+      this.mode = this.mapMode.value === 'observations' ? 'observations' : 'latest';
+      this.fitSequence++;
+      void this.loadMap();
+    });
+    this.mapFilter.setAttribute('aria-haspopup', 'dialog');
+    this.mapLegend.setAttribute('aria-expanded', 'false');
+    this.mapFeedback.setAttribute('role', 'status');
+    this.legend.hidden = true;
+    this.legend.append(...([
+      ['station', '◉ ↗', t('legendMobile')], ['roadside', '⌁', t('legendRsu')], ['infrastructure', '▣', t('infrastructure')],
+      ['event', '▲', t('event')], ['derived', '◇', t('derived')],
+    ]).map(([kind, symbol, label]) => {
+      const icon = element('span', { className: `key ${kind}`, text: symbol });
+      icon.setAttribute('aria-hidden', 'true');
+      return element('div', {}, icon, label);
+    }));
+    this.mapToolbar.append(this.mapPeriod, this.mapFilter, this.mapMode, this.mapLegend);
+    this.mapChoices.hidden = true;
+    this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback);
+    this.packetDrawer.setAttribute('aria-labelledby', 'map-packet-title');
+    this.drawerHeading.id = 'map-packet-title';
+    this.drawerBody.id = 'map-packet-body';
+    this.drawerCollapse.setAttribute('aria-label', t('drawerCollapse'));
+    this.drawerExpand.setAttribute('aria-label', t('drawerExpand'));
+    this.drawerCollapse.title = t('drawerCollapse');
+    this.drawerExpand.title = t('drawerExpand');
+    for (const control of [this.drawerCollapse, this.drawerExpand]) control.setAttribute('aria-controls', this.drawerBody.id);
+    const grip = element('div', { className: 'drawer-grip' });
+    grip.setAttribute('aria-hidden', 'true');
+    let start: number | undefined;
+    grip.addEventListener('pointerdown', event => {
+      start = event.clientY;
+      grip.setPointerCapture(event.pointerId);
+    });
+    grip.addEventListener('pointerup', event => {
+      if (start != null && Math.abs(start - event.clientY) > 24) this.resizeDrawer(start > event.clientY ? 1 : -1);
+      start = undefined;
+    });
+    grip.addEventListener('pointercancel', () => { start = undefined; });
+    this.packetDrawer.append(grip, element('div', { className: 'drawer-head' }, this.drawerHeading,
+      element('div', { className: 'drawer-buttons' }, this.drawerCollapse, this.drawerExpand)), this.drawerActions, this.drawerBody);
+    this.mapWorkspace.append(this.mapCanvas, this.packetDrawer);
+    const heading = element('h2', { text: t('filter') });
+    heading.id = 'map-filter-title';
+    this.filterDialog.setAttribute('aria-labelledby', heading.id);
+    const close = this.closeControl(t('closeFilters'), () => this.surfaces.close('filter'));
+    this.filterDialog.append(element('div', { className: 'sheet-heading' }, heading, close), this.filterDialogBody);
+    this.filterDialog.addEventListener('cancel', event => { event.preventDefault(); this.surfaces.close('filter'); });
   }
 
-  private buildFilters(): void {
-    const period = select(ranges, this.range);
+  private closeControl(label: string, action: () => void): HTMLButtonElement {
+    const control = button('×', action, 'close');
+    control.setAttribute('aria-label', label);
+    return control;
+  }
+
+  private syncMapToolbar(): void {
+    this.mapPeriod.value = this.range;
+    this.mapMode.value = this.mode;
+    const count = Object.keys(this.filters).filter(key => !['start_us', 'end_us', 'denm_sequence'].includes(key)).length;
+    this.mapFilter.textContent = count ? t('activeFilters', { count }) : t('filter');
+  }
+
+  private layoutMap(): void {
+    if (this.tab !== 'map') return;
+    const toolbar = this.mapToolbar.getBoundingClientRect();
+    const canvas = this.mapCanvas.getBoundingClientRect();
+    const top = Math.ceil(toolbar.bottom - canvas.top);
+    this.mapCanvas.style.setProperty('--g5-map-toolbar-height', `${top}px`);
+    this.map.setPadding({ top: top + 16, right: 64, bottom: 40, left: 30 });
+  }
+
+  private openFilter(custom = false): void {
+    const focused = this.root.activeElement instanceof HTMLElement ? this.root.activeElement : this.mapFilter;
+    this.buildFilters(true, custom);
+    this.filterDialog.showModal();
+    this.surfaces.open('filter', () => {
+      this.filterDialog.close();
+      focused.focus({ preventScroll: true });
+    });
+  }
+
+  private toggleLegend(): void {
+    if (!this.legend.hidden) { this.surfaces.close('legend'); return; }
+    this.legend.hidden = false;
+    this.mapLegend.setAttribute('aria-expanded', 'true');
+    this.surfaces.open('legend', () => {
+      this.legend.hidden = true;
+      this.mapLegend.setAttribute('aria-expanded', 'false');
+      this.mapLegend.focus({ preventScroll: true });
+    });
+  }
+
+  private resizeDrawer(direction: number): void {
+    const next = this.drawerSize + direction;
+    if (next < 0 || next >= DRAWER_SIZES.length) return;
+    if (this.drawerSize === 2) {
+      this.surfaces.close('drawer');
+      return;
+    }
+    this.drawerSize = next;
+    this.updateDrawer();
+    if (next === 2) this.surfaces.open('drawer', () => {
+      this.drawerSize = 1;
+      this.updateDrawer();
+      this.drawerExpand.focus({ preventScroll: true });
+    });
+    if (next === 2) this.drawerCollapse.focus({ preventScroll: true });
+    else if (next === 0) this.drawerExpand.focus({ preventScroll: true });
+  }
+
+  private updateDrawer(): void {
+    this.packetDrawer.dataset.size = DRAWER_SIZES[this.drawerSize];
+    this.drawerBody.hidden = this.drawerSize === 0;
+    this.drawerActions.hidden = this.drawerSize !== 2;
+    this.drawerCollapse.disabled = this.drawerSize === 0;
+    this.drawerExpand.disabled = this.drawerSize === 2;
+    this.drawerExpand.setAttribute('aria-expanded', String(this.drawerSize !== 0));
+  }
+
+  private toggleExpandedMap(): void {
+    if (this.expanded) { this.surfaces.close('fullscreen'); return; }
+    const focused = this.root.activeElement instanceof HTMLElement ? this.root.activeElement : undefined;
+    this.expanded = true;
+    this.frame.dataset.mapExpanded = '';
+    this.map.setExpanded(true);
+    this.surfaces.open('fullscreen', () => {
+      this.expanded = false;
+      this.nativeFullscreen = false;
+      delete this.frame.dataset.mapExpanded;
+      this.map.setExpanded(false);
+      if (document.fullscreenElement === this) void document.exitFullscreen().catch(() => undefined);
+      focused?.focus({ preventScroll: true });
+    });
+    if (document.fullscreenEnabled && this.requestFullscreen) {
+      void this.requestFullscreen().then(() => {
+        if (this.expanded) this.nativeFullscreen = true;
+        else if (document.fullscreenElement === this) void document.exitFullscreen().catch(() => undefined);
+      }).catch(() => undefined);
+    }
+  }
+
+  private buildFilters(map = false, custom = false): void {
+    const period = select(ranges, custom ? 'custom' : this.range);
     const start = input('datetime-local', this.customStart);
     const end = input('datetime-local', this.customEnd);
     const times = element('div', { className: 'form-grid custom-range' }, labeled(t('start'), start), labeled(t('end'), end));
@@ -270,65 +490,75 @@ class ItsG5Panel extends HTMLElement {
     const intersection = input('number', String(this.filters.intersection_id ?? ''), { min: '0', max: '65535' });
     const security = stateControl(securities, this.filters.security);
     const state = stateControl(states, this.filters.state);
+    const denmOrigin = input('number', String(this.filters.denm_origin ?? ''), { min: '0', max: '4294967295' });
+    const denmSequence = input('number', String(this.filters.denm_sequence ?? ''), { min: '0', max: '65535' });
     const search = input('search', this.filters.search ?? '', { maxlength: '200' });
     const info = element('p', { className: 'form-note' });
     info.setAttribute('role', 'status');
-    const advanced = element('details', { className: 'advanced' }, element('summary', { text: t('filter') }), element('div', { className: 'form-grid' },
-      labeled(t('receiver'), receivers), labeled(t('type'), types), labeled(t('station'), station), labeled(t('intersection'), intersection), labeled(t('security'), security), labeled(t('state'), state)));
-    advanced.open = !!(this.filters.receiver || this.filters.message_type || this.filters.station_id != null || this.filters.intersection_id != null || this.filters.security || this.filters.state);
+    const fields = element('div', { className: 'form-grid' },
+      labeled(t('receiver'), receivers), labeled(t('type'), types), labeled(t('station'), station), labeled(t('intersection'), intersection),
+      labeled(t('security'), security), labeled(t('state'), state), labeled(t('denmOrigin'), denmOrigin), labeled(t('denmSequence'), denmSequence));
+    const advanced = element('details', { className: 'advanced' }, element('summary', { text: t('filter') }), map ? null : fields);
+    advanced.open = Boolean(Object.keys(this.filters).some(key => key !== 'start_us' && key !== 'end_us' && key !== 'search'));
     const apply = element('button', { text: t('apply'), className: 'primary' });
     apply.type = 'submit';
-    const form = element('form', { className: 'filters' }, element('div', { className: 'filter-main' }, labeled(t('received'), period), labeled(t('search'), search),
-      element('div', { className: 'toolbar' }, apply, button(t('clear'), () => this.clearFilters()))), times, advanced, info);
+    const actions = element('div', { className: 'toolbar filter-actions' }, apply, button(t('clear'), () => this.clearFilters(map)));
+    const main = element('div', { className: 'filter-main' }, labeled(t('received'), period), labeled(t('search'), search), map ? null : actions);
+    const form = element('form', { className: 'filters' }, main, times, map ? fields : advanced, info, map ? actions : null);
     const showTime = () => { times.hidden = period.value !== 'custom'; start.required = !times.hidden; end.required = !times.hidden; };
     period.addEventListener('change', showTime);
     showTime();
     form.addEventListener('submit', event => {
       event.preventDefault();
       try {
-        const values: Filters = {};
-        if (receivers.value) values.receiver = receivers.value;
-        if (types.value) values.message_type = types.value;
-        if (station.value) values.station_id = identifier(station.value);
-        if (intersection.value) values.intersection_id = identifier(intersection.value);
-        if (security.value) values.security = security.value;
-        if (state.value) values.state = state.value;
-        if (search.value.trim()) values.search = search.value.trim();
-        if (period.value === 'custom') {
-          const from = this.date(start.value), until = this.date(end.value);
-          if (from == null || until == null || from >= until) throw Error(t('badRange'));
-          values.start_us = from;
-          values.end_us = until;
-        } else if (period.value !== 'live') {
-          values.end_us = Date.now() * 1000;
-          values.start_us = values.end_us - minutes[period.value] * 60_000_000;
-        }
-        this.range = period.value;
-        this.customStart = start.value;
-        this.customEnd = end.value;
-        this.filters = values;
-        this.map.fitNextResult();
-        this.mapChoices.replaceChildren();
+        if (Boolean(denmOrigin.value) !== Boolean(denmSequence.value)) throw Error(t('denmPair'));
+        this.applyFilters({
+          denm_origin: identifier(denmOrigin.value),
+          denm_sequence: identifier(denmSequence.value),
+          receiver: receivers.value || undefined,
+          message_type: types.value || undefined,
+          station_id: identifier(station.value),
+          intersection_id: identifier(intersection.value),
+          security: security.value || undefined,
+          state: state.value || undefined,
+          search: search.value.trim() || undefined,
+        }, period.value, start.value, end.value);
+        if (map) this.surfaces.close('filter');
         info.textContent = '';
-        void this.reload();
       } catch (error) { info.textContent = errorText(error); }
     });
-    this.filterArea.replaceChildren(form);
+    (map ? this.filterDialogBody : this.filterArea).replaceChildren(form);
   }
 
-  private clearFilters(): void {
-    this.filters = {};
-    this.range = 'live';
-    this.customStart = '';
-    this.customEnd = '';
-    this.map.fitNextResult();
-    this.buildFilters();
+  private applyFilters(values: Filters, range: string, start: string, end: string): void {
+    const filters = { ...values, start_us: undefined, end_us: undefined };
+    if (range === 'custom') {
+      const from = this.date(start), until = this.date(end);
+      if (from == null || until == null || from >= until) throw Error(t('badRange'));
+      Object.assign(filters, { start_us: from, end_us: until });
+    } else if (range !== 'live') {
+      const until = Date.now() * 1000;
+      Object.assign(filters, { start_us: until - minutes[range] * 60_000_000, end_us: until });
+    }
+    this.range = range;
+    this.customStart = start;
+    this.customEnd = end;
+    this.filters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value != null));
+    this.pendingMapFit = true;
+    this.syncMapToolbar();
     void this.reload();
+  }
+
+  private clearFilters(map: boolean): void {
+    this.applyFilters({}, 'live', '', '');
+    if (map) this.surfaces.close('filter');
+    else this.buildFilters();
   }
 
   private effectiveFilters(): Filters {
     if (this.range !== 'live') return this.filters;
-    return { ...this.filters, start_us: Date.now() * 1000 - minutes.live * 60_000_000 };
+    return { ...this.filters, start_us: (this.pausedAt ?? Date.now() * 1000) - minutes.live * 60_000_000,
+      ...(this.pausedAt ? { end_us: this.pausedAt } : {}) };
   }
 
   private async reload(): Promise<void> {
@@ -343,7 +573,8 @@ class ItsG5Panel extends HTMLElement {
       await this.loadStatus(true);
       return;
     }
-    await Promise.all([this.loadRows(), this.tab === 'map' ? this.loadMap() : Promise.resolve()]);
+    await Promise.all([this.loadRows(), this.tab === 'map'
+      ? this.pendingMapFit ? this.fitMap() : this.loadMap() : Promise.resolve()]);
   }
 
   private async loadStatus(rebuild = false): Promise<void> {
@@ -354,16 +585,26 @@ class ItsG5Panel extends HTMLElement {
       if (this.tab === 'settings' && (rebuild || !this.content.querySelector('.settings-grid'))) this.buildSettings();
     } catch (error) {
       if (this.tab === 'settings') this.content.replaceChildren(this.loadError(error, () => { void this.loadStatus(true); }));
+      if (this.tab === 'map' && !this.status) {
+        this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.loadStatus(); }));
+      }
     }
   }
 
   private applyStatus(status: Status): void {
+    const initial = !this.status;
     this.status = status;
     this.recording.textContent = status.recording === true ? t('recording') : status.recording === false ? t('paused') : String(status.recording ?? t('waiting'));
     this.recording.classList.toggle('active', status.recording === true);
     this.warnings.replaceChildren(...(status.warnings ?? []).map(warning => element('p', { className: 'warning', text: warning })));
     this.map.configure(status.settings ?? {});
-    const receivers = this.filterArea.querySelector<HTMLSelectElement>('select[data-receivers]');
+    if (initial && this.tab === 'map' && this.visible) {
+      this.map.mount();
+      if (this.pendingMapFit) void this.fitMap();
+      else void this.loadMap();
+    }
+    const filters = this.tab === 'map' ? this.filterDialogBody : this.filterArea;
+    const receivers = filters.querySelector<HTMLSelectElement>('select[data-receivers]');
     if (receivers) {
       const previous = receivers.value;
       for (const row of status.receivers ?? []) {
@@ -379,7 +620,11 @@ class ItsG5Panel extends HTMLElement {
     if (!this.status) { this.content.replaceChildren(element('p', { text: t('loading') })); return; }
     this.content.replaceChildren(settingsView(this.status, {
       time: value => this.time(value), date: value => this.date(value),
-      configure: async (settings: Settings) => { const updated = await this.call<Status>('configure', { settings }); this.applyStatus(updated); return updated; },
+      configure: async (settings: Settings) => {
+        const updated = await this.call<Status>('configure', { settings });
+        this.applyStatus(updated);
+        return updated;
+      },
       destinations: () => this.destinations(), deleteRange: (start, end, confirm, previewToken) => this.call('delete', {
         start_us: start, end_us: end, confirm, ...(previewToken ? { preview_token: previewToken } : {}),
       }), refresh: () => { if (this.tab !== 'settings') void this.reload(); },
@@ -396,6 +641,7 @@ class ItsG5Panel extends HTMLElement {
       this.cursor = result.cursor;
       this.resultStatus.textContent = '';
       this.renderRows();
+      this.renderMapFeedback();
     } catch (error) {
       if (serial !== this.querySequence) return;
       this.resultStatus.replaceChildren(this.loadError(error, () => { void this.loadRows(cursor); }));
@@ -416,35 +662,146 @@ class ItsG5Panel extends HTMLElement {
     }, 350);
   }
 
+  private get mapRequest(): Record<string, unknown> {
+    return { filters: this.effectiveFilters(), limit: MAP_PAGE, mode: this.mode, live: this.range === 'live' };
+  }
+
   private async loadMap(): Promise<void> {
+    if (!this.status || !this.visible || this.tab !== 'map') return;
+    clearTimeout(this.mapTimer);
+    this.mapTimer = undefined;
     const serial = ++this.mapSequence;
+    const bounds = this.map.bounds();
     try {
-      const result = await this.call<Page<Observation>>('map', { filters: this.effectiveFilters(), limit: 500, mode: this.mode, bounds: this.map.bounds() });
-      if (serial === this.mapSequence) this.map.update(result.items, this.mode === 'observations', Boolean(result.truncated));
+      const result = await this.call<MapPage>('map', { ...this.mapRequest, bounds });
+      if (serial !== this.mapSequence) return;
+      this.mapResult = result;
+      this.mapFailed = false;
+      this.map.update(result.items, this.mode === 'observations', Boolean(result.truncated), undefined, this.range === 'live' && !this.paused);
+      this.renderMapFeedback();
     } catch (error) {
-      if (serial === this.mapSequence) this.mapChoices.replaceChildren(this.loadError(error, () => { void this.loadMap(); }));
+      if (serial !== this.mapSequence) return;
+      this.mapFailed = true;
+      this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.loadMap(); }));
     }
   }
 
-  private explore(points: Observation[]): void {
-    const heading = points.length > 1 ? t('cluster', { count: points.length }) : t('inView');
-    const pick = element('section', { className: 'card pick' }, element('h2', { text: heading }));
-    for (const point of points.slice(0, 100)) {
-      const provenance = point.derived ? t('derived') : point.role === 'event' ? t('event') : point.role === 'intersection' ? t('infrastructure') : t('stationPosition');
-      const description = [point.message_type, this.receiver(point.receiver), provenance, duration(point.received_us, this.hassState?.language)].filter(Boolean).join(' · ');
-      const row = element('div', { className: 'pick-row' }, element('span', { text: description }), button(t('open'), () => this.openPacket(point.packet_id)));
-      if (point.source_packet_id != null && point.derived) row.append(button(t('packet', { id: point.source_packet_id }), () => this.openPacket(point.source_packet_id!)));
-      if (point.station_id != null || point.intersection_id != null) row.append(button(t('stationMessages'), () => {
-        this.filters = { start_us: this.filters.start_us, end_us: this.filters.end_us, receiver: point.receiver,
-          ...(point.intersection_id != null ? { intersection_id: point.intersection_id } : { station_id: point.station_id! }) };
-        this.switchTab('messages');
-      }));
-      pick.append(row);
+  private async fitMap(): Promise<void> {
+    if (!this.status || !this.visible || this.tab !== 'map') return;
+    this.pendingMapFit = false;
+    const serial = ++this.fitSequence;
+    const navigation = this.map.navigationRevision;
+    try {
+      const result = await this.call<MapPage>('map', { ...this.mapRequest, extent_only: true });
+      if (serial !== this.fitSequence || navigation !== this.map.navigationRevision) return;
+      if (result.extent) this.map.fitExtent(result.extent);
+      clearTimeout(this.mapTimer);
+      this.mapTimer = undefined;
+      await this.loadMap();
+    } catch (error) {
+      if (serial !== this.fitSequence || navigation !== this.map.navigationRevision) return;
+      this.mapFailed = true;
+      this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.fitMap(); }));
     }
+  }
+
+  private renderMapFeedback(): void {
+    const result = this.mapResult;
+    if (this.tab !== 'map' || !result || this.mapFailed) return;
+    if (result.truncated) {
+      const message = result.total != null
+        ? t(this.mode === 'observations' ? 'limitedObservations' : 'limitedResults', { count: result.items.length, total: result.total })
+        : t('limited');
+      this.mapFeedback.replaceChildren(message, button(t('refineFilters'), () => this.openFilter(), 'quiet'));
+    } else if (result.items.length) {
+      this.mapFeedback.replaceChildren();
+    } else if (!this.rows.length) {
+      this.mapFeedback.replaceChildren(t('empty'), button(t('lastDay'), () => this.applyFilters(this.filters, 'lastDay', '', ''), 'quiet'));
+    } else if (result.has_locations) {
+      this.mapFeedback.replaceChildren(t('noMarkers'), button(t('findPositions'), () => { void this.fitMap(); }, 'quiet'));
+    } else {
+      this.mapFeedback.replaceChildren(result.has_positions ? t('noLivePositions') : t('positionlessPackets'));
+    }
+  }
+
+  private markerHeading(point: Observation): string {
+    if (point.role === 'event') {
+      return point.denm_origin != null && point.denm_sequence != null
+        ? `${t('event')} · ${point.denm_origin}/${point.denm_sequence}` : t('event');
+    }
+    if (point.role === 'intersection' || point.intersection_id != null) {
+      return point.intersection_id != null ? `${t('intersectionName')} ${point.intersection_id}` : t('infrastructure');
+    }
+    const type = Number(point.station_type) === 15 ? t('legendRsu') : t('stationPosition');
+    return point.station_id != null ? `${type} · ${point.station_id}` : type;
+  }
+
+  private explore(points: Observation[]): void {
+    if (!points.length) return;
+    const showChoice = this.mapChoices.hidden;
+    const focused = this.root.activeElement;
+    if (focused instanceof HTMLElement && !this.mapChoices.contains(focused)) this.returnMapFocus = focused;
+    const multiple = points.length > 1;
+    const heading = multiple ? t(this.mode === 'observations' ? 'cluster' : 'positionCount', { count: points.length }) : this.markerHeading(points[0]);
+    const pick = element('section', { className: 'pick map-overlay' });
+    const title = element('h2', { text: heading });
+    title.id = 'map-choice-title';
+    pick.setAttribute('aria-labelledby', title.id);
+    const close = this.closeControl(t('closeMapDetails'), () => this.surfaces.close('choices'));
+    pick.append(element('div', { className: 'sheet-heading' }, title, close));
+    const rows = element('div', { className: 'pick-rows' });
+    if (multiple) {
+      const search = input('search', '', { placeholder: t('searchMarkers'), 'aria-label': t('searchMarkers') });
+      const entries = points.map(point => {
+        const description = [this.markerHeading(point), point.message_type, point.packet_id, this.receiver(point.receiver), point.receiver].join(' ').toLowerCase();
+        return { description, row: this.markerSummary(point, true) };
+      });
+      const show = () => {
+        const value = search.value.trim().toLowerCase();
+        const matches = entries.filter(entry => entry.description.includes(value)).map(entry => entry.row);
+        rows.replaceChildren(...(matches.length ? matches : [element('p', { className: 'empty', text: t('noMarkerMatches') })]));
+      };
+      search.addEventListener('input', show);
+      show();
+      pick.append(search);
+    } else {
+      rows.append(this.markerSummary(points[0], false));
+    }
+    pick.append(rows);
     this.mapChoices.replaceChildren(pick);
-    const first = pick.querySelector('button');
-    first?.focus({ preventScroll: true });
-    pick.scrollIntoView({ block: 'nearest' });
+    this.mapChoices.hidden = false;
+    if (showChoice) this.surfaces.open('choices', () => {
+      this.mapChoices.hidden = true;
+      this.mapChoices.replaceChildren();
+      if (this.returnMapFocus?.isConnected) this.returnMapFocus.focus({ preventScroll: true });
+      else this.mapCanvas.querySelector<HTMLElement>('.map-stage')?.focus({ preventScroll: true });
+      this.returnMapFocus = undefined;
+    });
+    (pick.querySelector<HTMLInputElement>('input') ?? rows.querySelector('button') ?? close).focus({ preventScroll: true });
+  }
+
+  private markerSummary(point: Observation, showHeading: boolean): HTMLElement {
+    const provenance = point.derived ? t('derived') : t('reportedPosition');
+    const subtitle = [point.message_type, this.receiver(point.receiver), duration(point.received_us, this.hassState?.language)].filter(Boolean).join(' · ');
+    const coordinates = `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
+    const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
+    const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
+      element('p', { text: subtitle }), element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }));
+    const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
+    const source = point.source_packet_id;
+    if (source != null && point.derived) actions.append(button(t('sourceMapem'), () => this.openPacket(source)));
+    const action = point.denm_origin != null && point.denm_sequence != null
+      ? { denm_origin: point.denm_origin, denm_sequence: point.denm_sequence } : undefined;
+    const related = action ?? (point.intersection_id != null ? { intersection_id: point.intersection_id }
+      : point.station_id != null ? { station_id: point.station_id } : undefined);
+    if (related) actions.append(button(t('relatedMessages'), () => {
+      const { message_type: _message, station_id: _station, intersection_id: _intersection,
+        denm_origin: _origin, denm_sequence: _sequence, ...previous } = this.filters;
+      this.filters = { ...previous, receiver: point.receiver, ...related };
+      this.switchTab('messages');
+    }));
+    row.append(actions);
+    return row;
   }
 
   private renderRows(): void {
@@ -506,7 +863,7 @@ class ItsG5Panel extends HTMLElement {
   private stationRow(row: Station): HTMLElement {
     const filter = (tab: 'messages' | 'map') => {
       this.filters = { start_us: this.filters.start_us, end_us: this.filters.end_us, station_id: row.station_id ?? undefined, receiver: row.receiver };
-      this.map.fitNextResult();
+      this.pendingMapFit = true;
       this.switchTab(tab);
     };
     return element('article', { className: 'station-row' }, element('div', {},
@@ -582,7 +939,10 @@ class ItsG5Panel extends HTMLElement {
 
   private openPacket(id: Id, updateUrl = true): void {
     if (!this.packetId) this.returnFocus = this.root.activeElement instanceof HTMLElement ? this.root.activeElement : undefined;
-    if (updateUrl) window.history.replaceState(window.history.state, '', this.packetLink(id));
+    if (updateUrl) {
+      if (!this.inspector.open) this.surfaces.open('inspector', () => this.dismissInspector(), this.packetLink(id).href);
+      else window.history.replaceState(window.history.state, '', this.packetLink(id));
+    }
     this.packetId = String(id);
     this.inspectorTitle.textContent = t('packet', { id });
     this.inspectorBody.replaceChildren(element('p', { text: t('loading') }));
@@ -594,7 +954,7 @@ class ItsG5Panel extends HTMLElement {
       this.inspectorBody.replaceChildren(packetView(packet, {
         time: value => this.time(value), receiver: receiver => this.receiver(receiver), download: (ids, format) => this.download(ids, format),
         destinations: () => this.destinations(), notify: (packetId, destination) => this.call('notify', { packet_id: String(packetId), destination }),
-        link: packetId => this.packetLink(packetId),
+        link: packetId => this.packetLink(packetId), open: packetId => this.openPacket(packetId),
       }));
     }, error => {
       if (serial !== this.packetSequence) return;
@@ -604,7 +964,15 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private closeInspector(updateUrl = true): void {
+    if (updateUrl && this.surfaces.top === 'inspector') {
+      this.surfaces.close('inspector');
+      return;
+    }
     if (updateUrl) window.history.replaceState(window.history.state, '', this.packetLink());
+    this.dismissInspector();
+  }
+
+  private dismissInspector(): void {
     this.packetId = undefined;
     this.packetSequence++;
     this.inspector.close();

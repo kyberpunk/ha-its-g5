@@ -7,6 +7,8 @@ export type Filters = {
   message_type?: string;
   station_id?: number;
   intersection_id?: number;
+  denm_origin?: number;
+  denm_sequence?: number;
   security?: string;
   state?: string;
   search?: string;
@@ -63,8 +65,21 @@ export interface Observation extends Location {
   packet_id: Id;
   receiver: string;
   station_id?: number | null;
+  station_type?: number | string | null;
+  heading?: number | null;
+  security?: string | null;
+  denm_origin?: number | null;
+  denm_sequence?: number | null;
+  marker_key?: string;
   message_type?: string | null;
   received_us: number;
+}
+
+export interface MapPage extends Page<Observation> {
+  total?: number;
+  has_locations?: boolean;
+  has_positions?: boolean;
+  extent?: { south: number; west: number; north: number; east: number } | null;
 }
 
 export interface Group extends Packet {
