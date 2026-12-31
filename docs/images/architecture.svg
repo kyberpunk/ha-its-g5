@@ -76,8 +76,8 @@
   <text x="72" y="531" class="h">Explorer map</text>
   <text x="72" y="559" class="s">Live and historical observations</text>
   <text x="72" y="582" class="s">Filters, packet inspector and exports</text>
-  <rect x="594" y="477" width="211" height="24" rx="12" fill="#fff0d4"/>
-  <text x="699" y="494" class="pill ochre" text-anchor="middle">OPTIONAL · OFF BY DEFAULT</text>
+  <rect x="594" y="477" width="236" height="24" rx="12" fill="#fff0d4"/>
+  <text x="712" y="494" class="pill ochre" text-anchor="middle">OPTIONAL · OFF BY DEFAULT</text>
   <text x="594" y="531" class="h">Home Assistant Map</text>
   <text x="594" y="559" class="s">Roadside units, intersections and active hazards</text>
   <text x="594" y="582" class="s">Visible according to HA entity permissions</text>

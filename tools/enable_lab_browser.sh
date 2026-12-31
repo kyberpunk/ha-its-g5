@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Complete onboarding metadata for the disposable lab without enabling optional services.
+# Complete onboarding and prepare the disposable lab for browser checks.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
