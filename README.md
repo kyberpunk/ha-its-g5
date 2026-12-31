@@ -17,7 +17,7 @@ ITS-G5 Explorer is a standalone Home Assistant integration designed for the V2X2
 
 ## Architecture diagram
 
-![ESP32-C5 sends ITS-G5 frames to V2X2MAP over USB. MQTT delivers them to Home Assistant for local archiving and decoding. Administrators inspect packets in Explorer and can share selected locations on the Home Assistant Map.](docs/images/architecture.svg)
+![ESP32-C5 sends ITS-G5 frames to V2X2MAP over USB. MQTT delivers them to Home Assistant for local archiving and decoding. Authorized users inspect packets in Explorer, and administrators can share selected locations on the Home Assistant Map.](docs/images/architecture.svg)
 
 [Open the full-size architecture diagram](docs/images/architecture.svg)
 
@@ -27,7 +27,7 @@ ITS-G5 Explorer is a standalone Home Assistant integration designed for the V2X2
 | --- | --- | --- |
 | Use it to | Investigate observations on a Leaflet map, including repeated receptions and historical periods | See selected current ITS-G5 locations alongside other Home Assistant locations |
 | Locations | Reported station and event positions, intersection reference points and positions attributable to earlier geometry | Shared roadside units, intersections and active reported hazards, with mobile stations as a separate opt-in |
-| Packet access | Home Assistant administrators can inspect and export original packets, including packets without coordinates | Home Assistant shows entity details to users with access. Use Explorer for packet inspection. |
+| Packet access | Authorized Explorer users can inspect and export original packets, including packets without coordinates | Home Assistant shows entity details to users with access. Use Explorer for packet inspection. |
 | Availability | Included with the Explorer sidebar. Historical observations remain available for the configured archive retention period. | Sharing starts off. Markers disappear as their location records expire or sharing is turned off. |
 
 You can use Explorer and the receiver sensors with location sharing off.
@@ -103,7 +103,7 @@ The sidebar opens on **Map**. Set the period in the top toolbar and open **Filte
 - An antenna marks a reported roadside unit, a signal symbol marks an intersection reference point, and a triangle marks a reported DENM event. A hollow diamond marks a position inferred from earlier MAPEM geometry.
 - Select a marker for its receiver, last-seen time, coordinates and verification status. Select a cluster to zoom in or choose from its reports. **Related messages** opens matching station, intersection or DENM action history.
 
-For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hollow intersection marker, inspect the signal timing packet, and open **Source MAPEM** to see the retained geometry used for that position. Use **Messages** to browse the same time range without the map, **Stations** for observed identifiers, and **Settings** for receiver names, storage and notification rules. Archive access and settings require a Home Assistant administrator.
+For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hollow intersection marker, inspect the signal timing packet, and open **Source MAPEM** to see the retained geometry used for that position. Use **Messages** to browse the same time range without the map, **Stations** for observed identifiers, and **Settings** for receiver names, storage and notification rules.
 
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
@@ -116,6 +116,12 @@ Explorer uses a previously saved manual view for this Home Assistant instance an
 Explorer fetches default OpenStreetMap raster tiles through Home Assistant’s authenticated proxy. In **Settings → Map tiles**, choose **Coordinate grid** to turn off tile requests or **Custom tiles** to use an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` with the provider’s attribution. Your browser contacts the custom tile provider directly. If tiles fail, you can retry while continuing to use the markers, coordinates and packet list. Home Assistant styles its own Map separately. [Home Assistant Map tiles](https://www.home-assistant.io/integrations/map_tiles/)
 
 Manual Send invokes an existing authorized Home Assistant notification target. Automatic rules are off initially and use both rule and destination cooldowns. Automatic alerts apply to recent live packets after their first decode attempt. Lab traffic under `lab/` is excluded. Sending reports whether Home Assistant completed the call. The packet preview excludes payload and position. Only explicitly configured existing Companion actions are offered alongside available notify entities and the local persistent notification destination.
+
+## Choose who can use Explorer
+
+Go to **Settings → Devices & services → ITS-G5 Explorer → Configure → Explorer access**. **Administrators only** is the default. Choose **All signed-in users (read-only)** to let regular Home Assistant users open Explorer, browse the live map and packet history, and download original bytes, JSON or PCAP. Configuration, archive deletion and sending notifications require an administrator.
+
+The access setting applies to Explorer. Use the separate location-sharing setting to publish selected locations on the Home Assistant Map.
 
 ## Show locations on Home Assistant Map
 
@@ -131,7 +137,7 @@ geo_location_sources:
 
 By default, the integration shares up to 100 current markers. Infrastructure expires 30 days after its last eligible reception or when the supporting archive records are gone. Mobile markers expire after five minutes by default. An active reported hazard expires according to the DENM validity period and is removed when a newer cancellation or negation supersedes it. Shared positions are unverified and intended for visual context.
 
-Native markers open Home Assistant entity details. Use Explorer for the original packet, history or export. Users who can access the shared entities can see their locations. Recorder and backups may retain earlier positions. To remove the active markers, turn off **Share locations with Home Assistant** and save. The private archive remains available to administrators.
+Native markers open Home Assistant entity details. Use Explorer for the original packet, history or export. Users who can access the shared entities can see their locations. Recorder and backups may retain earlier positions. To remove the active markers, turn off **Share locations with Home Assistant** and save.
 
 ## Storage and backup
 

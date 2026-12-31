@@ -157,28 +157,29 @@ async def prepare(http, token, socket):
     )
     entries = await http_json(http, "GET", "/api/config/config_entries/entry", token=token)
     entry_id = next(item["entry_id"] for item in entries if item["domain"] == "its_g5")
-    if status["settings"]["packet_topic"] == NATIVE_TOPIC:
-        await set_lab_topic(http, token, socket, entry_id, LAB_TOPIC)
-    else:
-        assert status["settings"]["packet_topic"] == LAB_TOPIC, status
+    assert status["settings"]["packet_topic"] in (LAB_TOPIC, NATIVE_TOPIC), status
+    if status["settings"]["packet_topic"] != LAB_TOPIC or status["settings"]["explorer_access"] != "administrators":
+        await set_lab_topic(http, token, socket, entry_id, LAB_TOPIC, explorer_access="administrators")
     await socket.call("its_g5/configure", settings={
         "reserve_mb": 1, "retention_days": None, "notify_rules": [], "receivers": [], "native_map_enabled": False,
     })
     return entry_id
 
 
-async def set_lab_topic(http, token, owner, entry_id, topic, receivers=()):
+async def set_lab_topic(http, token, owner, entry_id, topic, receivers=(), *, explorer_access=None):
     assert topic in (LAB_TOPIC, NATIVE_TOPIC)
     path = "/api/config/config_entries/options/flow"
     flow = await http_json(http, "POST", path, token=token, json={"handler": entry_id})
     result = await http_json(http, "POST", f"{path}/{flow['flow_id']}", token=token, json={
         "packet_topic": topic, "status_topic": topic.removesuffix("/packet") + "/status",
         "receivers": ", ".join(receivers), "retention_days": 0, "reserve_mb": 1,
+        **({"explorer_access": explorer_access} if explorer_access else {}),
     })
     assert result["type"] == "create_entry", result
     await eventually(
         lambda: owner.call("its_g5/status"),
-        lambda status: status["settings"]["packet_topic"] == topic and status["mqtt_subscribed"],
+        lambda status: status["settings"]["packet_topic"] == topic and status["mqtt_subscribed"]
+        and (explorer_access is None or status["settings"]["explorer_access"] == explorer_access),
         ignore_errors={"unavailable"}, timeout=60,
     )
 
@@ -347,13 +348,16 @@ async def exercise(http, token, owner, session, entry_id):
         ("download", {"packet_ids": [cam["id"]], "format": "raw"}),
     ):
         await member.call(f"its_g5/{command}", expected_error="unauthorized", **args)
-    await member.close()
+    try:
+        await exercise_viewer_access(http, token, owner, member, entry_id, cam["id"], samples[cam["id"]], filters)
+    finally:
+        await member.close()
     async with http.get(f"{BASE_URL}/api/its_g5/download/no-token") as response:
         assert response.status == 401, response.status
 
-    free_mb = statuses["free_bytes"] // 1048576
+    free_mb = (await owner.call("its_g5/status"))["free_bytes"] // 1048576
     if free_mb < 1048576:
-        await owner.call("its_g5/configure", settings={"reserve_mb": free_mb + 1})
+        await owner.call("its_g5/configure", settings={"reserve_mb": min(free_mb + 64, 1048576)})
         await eventually(lambda: owner.call("its_g5/status"), lambda result: not result["recording"])
         assert (await owner.call("its_g5/detail", packet_id=cam["id"]))["id"] == cam["id"]
         await asyncio.to_thread(publish, [(f"lab/its/{receivers[0]}/packet", WRONG_FRAME, False)])
@@ -387,6 +391,47 @@ async def exercise(http, token, owner, session, entry_id):
     session["restart_sample"] = {"id": cam["id"], "raw_hex": samples[cam["id"]].hex()}
     SESSION.write_text(json.dumps(session))
     print(f"Docker smoke passed for {len(rows)} binary receptions, archive queries, exports, notifications, permissions, reload and deletion.")
+
+
+async def exercise_viewer_access(http, token, owner, member, entry_id, packet_id, payload, filters):
+    assert "its-g5" not in await member.call("get_panels")
+    assert "its-g5" in await owner.call("get_panels")
+    await owner.call("its_g5/configure", settings={"explorer_access": "all_users"}, expected_error="invalid_input")
+    await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC, explorer_access="all_users")
+    try:
+        assert "its-g5" in await member.call("get_panels")
+        for command in ("list", "groups", "stations", "map"):
+            assert (await member.call(f"its_g5/{command}", filters=filters))["items"]
+        assert (await member.call("its_g5/detail", packet_id=packet_id))["id"] == packet_id
+        status = await member.call("its_g5/status")
+        assert set(status) == {"recording", "receivers", "settings"}
+        assert set(status["settings"]) == {"use_default_tiles", "tile_url", "tile_attribution", "receiver_names"}
+        assert await get_export(http, member, [packet_id], "raw") == payload
+        assert str(json.loads(await get_export(http, member, [packet_id], "json"))["packets"][0]["id"]) == packet_id
+        assert (await get_export(http, member, [packet_id], "pcap"))[40:] == payload
+        for command, args in (
+            ("configure", {"settings": {"reserve_mb": 1}}), ("destinations", {}),
+            ("notify", {"packet_id": packet_id, "destination": "persistent_notification"}),
+            ("delete", {"start_us": filters["start_us"], "end_us": time.time_ns() // 1000}),
+        ):
+            await member.call(f"its_g5/{command}", expected_error="unauthorized", **args)
+        await member.call("its_g5/subscribe")
+        await owner.call("its_g5/configure", settings={"reserve_mb": 1})
+        await member.call("get_panels")
+        assert {"kind": "status"} in member.events
+        pending = await member.call("its_g5/download", packet_ids=[packet_id], format="raw")
+    finally:
+        await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC, explorer_access="administrators")
+    await member.call("its_g5/list", expected_error="unauthorized")
+    assert "its-g5" not in await member.call("get_panels")
+    member.events.clear()
+    await owner.call("its_g5/configure", settings={"reserve_mb": 1})
+    await member.call("get_panels")
+    assert member.events == []
+    async with http.get(f"{BASE_URL}{pending['url']}") as response:
+        assert response.status == 403, response.status
+    assert await get_export(http, owner, [packet_id], "raw") == payload
+    print("Explorer role options passed viewer panel visibility, read-only access, byte exports and revocation.")
 
 
 async def native_states(socket):

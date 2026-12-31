@@ -16,9 +16,9 @@ from homeassistant.components.http.const import KEY_HASS, KEY_HASS_USER
 from homeassistant.exceptions import HomeAssistantError
 
 from . import notifications
-from .const import DOMAIN, MAX_PACKET_ID, MAX_TIMESTAMP_US, PAGE_LIMIT
+from .const import DOMAIN, EXPLORER_ACCESS_ALL, MAX_PACKET_ID, MAX_TIMESTAMP_US, PAGE_LIMIT
 from .exports import MAX_EXPORT_BYTES, MAX_SELECTION, encode_json_value, encode_pcap
-from .settings import normalize_settings
+from .settings import explorer_access, normalize_settings
 
 _FILTER = {
     probatio.Optional("receiver"): probatio.All(str, probatio.Length(max=128)),
@@ -61,6 +61,14 @@ def _runtime(hass):
     if runtime is None or runtime.closing:
         raise _RuntimeUnavailable("ITS-G5 Explorer is unavailable.")
     return runtime
+
+
+def _can_read(runtime, user):
+    return user.is_active and (user.is_admin or explorer_access(runtime.entry) == EXPLORER_ACCESS_ALL)
+
+
+def _deny(connection, msg):
+    connection.send_error(msg["id"], "unauthorized", "You do not have access to this ITS-G5 Explorer operation.")
 
 
 def _wire(value, key=None):
@@ -147,13 +155,23 @@ async def _get_detail(runtime, connection, msg):
 
 
 async def _status(runtime, connection, msg):
-    return runtime.status()
+    status = runtime.status()
+    if connection.user.is_admin:
+        return status
+    return {
+        "recording": status["recording"],
+        "receivers": status["receivers"],
+        "settings": {key: status["settings"][key] for key in
+                     ("use_default_tiles", "tile_url", "tile_attribution", "receiver_names")},
+    }
 
 
 async def _configure(runtime, connection, msg):
     changes = msg["settings"]
     if set(changes) & {"packet_topic", "status_topic"}:
         raise ValueError("Change MQTT topic patterns in the Home Assistant integration options.")
+    if "explorer_access" in changes:
+        raise ValueError("Change Explorer access in the Home Assistant integration options.")
     try:
         updated = normalize_settings(runtime.settings, changes)
         if updated["native_map_enabled"] and updated["native_map_mobile"] and not (
@@ -170,6 +188,7 @@ async def _configure(runtime, connection, msg):
         runtime.settings[key] != updated[key] for key in changes
         if key.startswith("native_map_") or key in ("receivers", "retention_days")
     )
+    updated["explorer_access"] = explorer_access(runtime.entry)
     runtime.hass.config_entries.async_update_entry(runtime.entry, options=updated)
     runtime.settings = updated
     runtime._wake_storage.set()
@@ -250,13 +269,17 @@ async def _download(runtime, connection, msg):
 
 def _subscribe(hass, connection, msg):
     try:
-        _runtime(hass)
+        runtime = _runtime(hass)
     except _RuntimeUnavailable as err:
         connection.send_error(msg["id"], "unavailable", str(err))
         return
+    if not _can_read(runtime, connection.user):
+        _deny(connection, msg)
+        return
 
     def send(event):
-        if connection.user.is_admin:
+        active = hass.data[DOMAIN].get("runtime")
+        if active is not None and not active.closing and _can_read(active, connection.user):
             connection.send_message(websocket_api.event_message(msg["id"], event))
 
     listeners = hass.data[DOMAIN]["live_listeners"]
@@ -265,13 +288,23 @@ def _subscribe(hass, connection, msg):
     connection.send_result(msg["id"])
 
 
-def _register(hass, name, schema, function):
+def _register(hass, name, schema, function, *, admin_only):
     @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/{name}", **schema})
-    @websocket_api.require_admin
     @websocket_api.async_response
     async def command(hass, connection, msg):
+        user = connection.user
+        if admin_only and not (user.is_admin and user.is_active):
+            _deny(connection, msg)
+            return
         try:
-            result = await function(_runtime(hass), connection, msg)
+            runtime = _runtime(hass)
+            if not _can_read(runtime, user):
+                _deny(connection, msg)
+                return
+            result = await function(runtime, connection, msg)
+            if not _can_read(runtime, user) or (admin_only and not user.is_admin):
+                _deny(connection, msg)
+                return
             connection.send_result(msg["id"], _wire(result))
         except FileNotFoundError:
             connection.send_error(msg["id"], "not_found", "This packet has expired or is no longer available.")
@@ -291,7 +324,7 @@ def _register(hass, name, schema, function):
 
 def register(hass):
     """Register global handlers once. Each resolves the current entry."""
-    routes = {
+    read_routes = {
         "list": (_PAGE, _list),
         "groups": (_PAGE, _groups),
         "stations": (_PAGE, _stations),
@@ -310,6 +343,12 @@ def register(hass):
         }, _map),
         "detail": ({probatio.Required("packet_id"): _ID}, _get_detail),
         "status": ({}, _status),
+        "download": ({
+            probatio.Required("packet_ids"): probatio.All([_ID], probatio.Length(min=1, max=MAX_SELECTION)),
+            probatio.Required("format"): probatio.In({"raw", "json", "pcap"}),
+        }, _download),
+    }
+    admin_routes = {
         "configure": ({probatio.Required("settings"): dict,
                        probatio.Optional("confirm_mobile", default=False): bool}, _configure),
         "destinations": ({}, _destinations),
@@ -321,16 +360,13 @@ def register(hass):
             probatio.Optional("confirm", default=False): bool,
             probatio.Optional("preview_token"): probatio.All(str, probatio.Length(max=64)),
         }, _delete),
-        "download": ({
-            probatio.Required("packet_ids"): probatio.All([_ID], probatio.Length(min=1, max=MAX_SELECTION)),
-            probatio.Required("format"): probatio.In({"raw", "json", "pcap"}),
-        }, _download),
     }
-    for name, (schema, function) in routes.items():
-        _register(hass, name, schema, function)
+    for name, (schema, function) in read_routes.items():
+        _register(hass, name, schema, function, admin_only=False)
+    for name, (schema, function) in admin_routes.items():
+        _register(hass, name, schema, function, admin_only=True)
 
     @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/subscribe"})
-    @websocket_api.require_admin
     @websocket_api.async_response
     async def subscribe(hass, connection, msg):
         _subscribe(hass, connection, msg)
@@ -340,21 +376,22 @@ def register(hass):
 
 
 class DownloadView(HomeAssistantView):
-    """Serve a limited export from a short-lived URL for its issuing admin."""
+    """Serve a limited export only for the authorized user who requested it."""
 
     name = f"api:{DOMAIN}:download"
     url = f"/api/{DOMAIN}/download/{{token}}"
     requires_auth = True
 
     async def get(self, request, token):
-        if not request[KEY_HASS_USER].is_admin:
-            raise web.HTTPForbidden
+        user = request[KEY_HASS_USER]
         try:
             runtime = _runtime(request.app[KEY_HASS])
         except _RuntimeUnavailable as err:
             raise web.HTTPServiceUnavailable from err
+        if not _can_read(runtime, user):
+            raise web.HTTPForbidden
         ticket = runtime.tickets.get(token)
-        if not ticket or ticket[0] <= time.monotonic() or request[KEY_HASS_USER].id != ticket[1]:
+        if not ticket or ticket[0] <= time.monotonic() or user.id != ticket[1]:
             raise web.HTTPNotFound
         del runtime.tickets[token]
         _, _, ids, export_format, filename = ticket
@@ -391,6 +428,8 @@ class DownloadView(HomeAssistantView):
             raise web.HTTPBadRequest(text=str(err)) from err
         except (sqlite3.Error, OSError, RuntimeError) as err:
             raise web.HTTPServiceUnavailable(text="The archive is temporarily unavailable.") from err
+        if not _can_read(runtime, user):
+            raise web.HTTPForbidden
         return web.Response(body=result, content_type=mime, headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",

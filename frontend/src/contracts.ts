@@ -156,6 +156,7 @@ export interface Destination { id: string; name?: string }
 
 export interface Hass {
   language?: string;
+  user?: { id: string; is_admin: boolean };
   config?: { time_zone?: string; latitude?: number; longitude?: number };
   themes?: { darkMode: boolean };
   callWS<T>(request: Record<string, unknown>): Promise<T>;

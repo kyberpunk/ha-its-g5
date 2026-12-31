@@ -125,6 +125,7 @@ class ItsG5Panel extends HTMLElement {
     this.navigation.setAttribute('aria-label', t('title'));
     for (const tab of TABS) {
       const choice = button(t(tab), () => this.switchTab(tab));
+      choice.hidden = tab === 'settings';
       this.tabButtons.set(tab, choice);
       this.navigation.append(choice);
     }
@@ -149,8 +150,13 @@ class ItsG5Panel extends HTMLElement {
   set hass(hass: Hass) {
     const first = !this.hassState;
     const changed = this.hassState?.connection !== hass.connection;
+    const wasAdmin = this.hassState?.user?.is_admin;
     this.hassState = hass;
-    this.map.setStorageScope((hass as Hass & { user?: { id?: string } }).user?.id);
+    this.map.setStorageScope(hass.user?.id);
+    const isAdmin = hass.user?.is_admin === true;
+    this.tabButtons.get('settings')?.toggleAttribute('hidden', !isAdmin);
+    if (!isAdmin && this.tab === 'settings') this.switchTab('map');
+    if (wasAdmin && !isAdmin && this.packetId) this.openPacket(this.packetId, false);
     this.map.setHome(hass.config?.latitude, hass.config?.longitude);
     const themeMode = hass.themes == null ? null : hass.themes.darkMode ? 'dark' : 'light';
     if (themeMode !== this.getAttribute('theme-mode')) {
@@ -954,6 +960,7 @@ class ItsG5Panel extends HTMLElement {
       if (!packet) { this.inspectorBody.replaceChildren(element('p', { text: t('expired') })); return; }
       this.inspectorBody.replaceChildren(packetView(packet, {
         time: value => this.time(value), receiver: receiver => this.receiver(receiver), download: (ids, format) => this.download(ids, format),
+        canNotify: this.hassState?.user?.is_admin === true,
         destinations: () => this.destinations(), notify: (packetId, destination) => this.call('notify', { packet_id: String(packetId), destination }),
         link: packetId => this.packetLink(packetId), open: packetId => this.openPacket(packetId),
       }));

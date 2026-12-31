@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="680" viewBox="0 0 1120 680" role="img" aria-labelledby="title description">
   <title id="title">ITS-G5 Explorer • From the road to two maps</title>
-  <desc id="description">Vehicles and roadside units transmit ITS-G5 frames to a flashed ESP32-C5. Over USB-OTG an Android phone running V2X2MAP forwards them to an MQTT broker, optionally over a VPN. Home Assistant subscribes. ITS-G5 Explorer archives frame bytes in SQLite and decodes packets locally. Administrators can use the full Explorer map and inspector. If enabled, selected current locations are shared with the Home Assistant Map as entities.</desc>
+  <desc id="description">Vehicles and roadside units transmit ITS-G5 frames to a flashed ESP32-C5. Over USB-OTG an Android phone running V2X2MAP forwards them to an MQTT broker, optionally over a VPN. Home Assistant subscribes. ITS-G5 Explorer archives frame bytes in SQLite and decodes packets locally. Authorized Explorer users can use the map and inspector. If enabled, selected current locations are shared with the Home Assistant Map as entities.</desc>
   <style>
     text{font-family:"DejaVu Sans",Arial,sans-serif;fill:#14334a}
     .title{font-size:29px;font-weight:bold;letter-spacing:-.7px}
@@ -71,8 +71,8 @@
   <text x="830" y="436" class="link">Selected entities</text>
   <rect class="panel" x="50" y="460" width="498" height="145" rx="14"/>
   <rect class="panel" x="572" y="460" width="498" height="145" rx="14"/>
-  <rect x="72" y="477" width="126" height="24" rx="12" fill="#d5f5ee"/>
-  <text x="135" y="494" class="pill green" text-anchor="middle">ADMIN ONLY</text>
+  <rect x="72" y="477" width="194" height="24" rx="12" fill="#d5f5ee"/>
+  <text x="169" y="494" class="pill green" text-anchor="middle">CONFIGURABLE ACCESS</text>
   <text x="72" y="531" class="h">Explorer map</text>
   <text x="72" y="559" class="s">Live and historical observations</text>
   <text x="72" y="582" class="s">Filters, packet inspector and exports</text>

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from .const import DEFAULTS
+from .const import DEFAULTS, EXPLORER_ACCESS_ADMIN, EXPLORER_ACCESS_ALL
 
 _COMMAND_SEGMENTS = {"command", "commands", "cmd", "set", "control", "write"}
 _TILE_FIELDS = {"{z}", "{x}", "{y}"}
@@ -60,6 +60,11 @@ def _strings(values, size, count):
     return list(dict.fromkeys(_string(value, size) for value in values))
 
 
+def explorer_access(entry):
+    """Read the entry's current access policy, including during an options reload."""
+    return entry.options.get("explorer_access", entry.data.get("explorer_access", EXPLORER_ACCESS_ADMIN))
+
+
 def normalize_settings(current: dict, changes: dict) -> dict:
     """Merge a partial update without accepting unknown setting names."""
     if not isinstance(changes, dict) or set(changes) - DEFAULTS.keys():
@@ -82,6 +87,8 @@ def normalize_settings(current: dict, changes: dict) -> dict:
     retention = settings["retention_days"]
     settings["retention_days"] = None if retention is None else _integer(retention, 1, 36500)
     settings["reserve_mb"] = _integer(settings["reserve_mb"], 1, 1048576)
+    if settings["explorer_access"] not in (EXPLORER_ACCESS_ADMIN, EXPLORER_ACCESS_ALL):
+        raise ValueError("invalid_settings")
     if type(settings["use_default_tiles"]) is not bool:
         raise ValueError("invalid_tiles")
     for key in ("enabled", "rsus", "intersections", "hazards", "mobile"):

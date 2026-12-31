@@ -10,8 +10,9 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 
 from . import api
-from .const import DOMAIN, NAME, PANEL_PATH, STATIC_URL
+from .const import DOMAIN, EXPLORER_ACCESS_ALL, NAME, PANEL_PATH, STATIC_URL
 from .runtime import Explorer
+from .settings import explorer_access
 
 _PLATFORMS = [Platform.SENSOR, Platform.GEO_LOCATION]
 
@@ -36,7 +37,7 @@ async def async_setup_entry(hass, entry):
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
         await panel_custom.async_register_panel(
             hass, PANEL_PATH, "its-g5-panel", NAME, "mdi:traffic-light",
-            module_url=f"{STATIC_URL}/panel.js", require_admin=True,
+            module_url=f"{STATIC_URL}/panel.js", require_admin=explorer_access(entry) != EXPLORER_ACCESS_ALL,
         )
     except (OSError, sqlite3.Error, HomeAssistantError) as err:
         await runtime.stop()

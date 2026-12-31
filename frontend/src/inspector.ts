@@ -10,6 +10,7 @@ interface Actions {
   receiver(id: string): string;
   download(ids: Id[], format: ExportFormat): Promise<void>;
   destinations(): Promise<Destination[]>;
+  canNotify: boolean;
   notify(id: Id, destination: string): Promise<{ called: boolean }>;
   link(id: Id): URL;
   open(id: Id): void;
@@ -137,5 +138,5 @@ export function packetView(packet: Packet, actions: Actions): HTMLElement {
       metric(t('receiver'), actions.receiver(packet.receiver)), metric(t('received'), actions.time(packet.received_us)), metric(t('timestampSource'), packet.timestamp_source ?? t('haReceive')),
       metric(t('station'), textValue(packet.station_id)), metric(t('length'), packet.byte_length == null ? t('noRecord') : t('bytes', { count: packet.byte_length })),
       metric(t('topic'), textValue(packet.topic)), metric(t('decoderVersion'), textValue(packet.version)), ...(packet.error ? [metric(t('error'), packet.error)] : [])),
-    coordinates(packet, actions), downloads(packet, actions), sendForm(packet, actions), tree);
+    coordinates(packet, actions), downloads(packet, actions), actions.canNotify ? sendForm(packet, actions) : null, tree);
 }

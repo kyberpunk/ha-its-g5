@@ -9,7 +9,11 @@
           "status_topic": "Status topic pattern (optional)",
           "receivers": "Included receiver IDs, comma separated (optional)",
           "retention_days": "Retention in days (0 keeps packets until deleted)",
-          "reserve_mb": "Free disk reserve in MiB"
+          "reserve_mb": "Free disk reserve in MiB",
+          "explorer_access": "Explorer access"
+        },
+        "data_description": {
+          "explorer_access": "All signed-in users can browse the packet archive and download packets with read-only access."
         }
       }
     },
@@ -30,7 +34,11 @@
           "status_topic": "Status topic pattern (optional)",
           "receivers": "Included receiver IDs, comma separated (optional)",
           "retention_days": "Retention in days (0 keeps packets until deleted)",
-          "reserve_mb": "Free disk reserve in MiB"
+          "reserve_mb": "Free disk reserve in MiB",
+          "explorer_access": "Explorer access"
+        },
+        "data_description": {
+          "explorer_access": "All signed-in users can browse the packet archive and download packets with read-only access."
         }
       }
     },
@@ -38,6 +46,14 @@
       "invalid_topic": "Use a topic with one + receiver level and no command segments.",
       "overlapping_topics": "Packet and status subscriptions must not overlap.",
       "invalid_settings": "Check the receiver IDs and archive settings."
+    }
+  },
+  "selector": {
+    "explorer_access": {
+      "options": {
+        "administrators": "Administrators only",
+        "all_users": "All signed-in users (read-only)"
+      }
     }
   },
   "entity": {

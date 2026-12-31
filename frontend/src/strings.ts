@@ -64,7 +64,7 @@ export const en = {
   tileExample: 'https://tiles.example/{z}/{x}/{y}.png', tileRequirements: 'Enter an HTTPS template containing {z}, {x}, {y} and the provider’s required attribution.',
   osmAttribution: '© OpenStreetMap contributors', reportMapIssue: 'Report a map issue',
   nativeMap: 'Home Assistant Map', nativeMapShare: 'Share locations with Home Assistant',
-  nativeMapPrivacy: 'Home Assistant users with access to these entities may see their locations. Recorder and backups may retain earlier positions. Turning sharing off removes active markers and keeps the private packet archive.',
+  nativeMapPrivacy: 'Home Assistant users with access to these entities may see their locations. Recorder and backups may retain earlier positions. Turning sharing off removes active markers and keeps the packet archive.',
   nativeMapRsu: 'Roadside units', nativeMapIntersection: 'Intersections', nativeMapHazard: 'Reported hazards',
   nativeMapMobile: 'Mobile stations', nativeMapConfirm: 'I understand that mobile locations may be visible to other Home Assistant users.',
   nativeMapDays: 'Infrastructure lifetime (days)', nativeMapMobileMinutes: 'Mobile lifetime (minutes)',

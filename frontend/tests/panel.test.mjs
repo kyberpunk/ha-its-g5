@@ -78,7 +78,7 @@ const isVisible = (point, bounds) => {
     (west <= east ? point.longitude >= west && point.longitude <= east : point.longitude >= west || point.longitude <= east);
 };
 const hass = {
-  user: { id: scenario.get('user') || 'fixture-user' }, language: 'en', config: { time_zone: 'Europe/Prague',
+  user: { id: scenario.get('user') || 'fixture-user', is_admin: !scenario.has('viewer') }, language: 'en', config: { time_zone: 'Europe/Prague',
     ...(scenario.has('home') ? home : { config_source: 'default', latitude: 0, longitude: 0 }) },
   fetchWithAuth(path, options) { return fetch(path, { ...options, headers: { Authorization: 'Bearer fixture' } }); },
   connection: { async subscribeMessage(callback) { invalidate = callback; return () => { invalidate = undefined; }; } },
@@ -181,6 +181,25 @@ test('mobile map, packet inspection, notifications, and byte download', async ()
     await page.goto(`${url}/packet/99`);
     await page.getByText('This packet has expired or is no longer in the archive.').waitFor();
     assert.deepEqual(errors, []);
+    await page.close();
+  });
+});
+
+test('a read-only viewer can inspect and export a packet without admin controls', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ acceptDownloads: true });
+    await page.goto(`${url}/packet/${packet.id}?grid&viewer`);
+    const inspector = page.getByRole('dialog');
+    await inspector.getByText('Signed · unverified').waitFor();
+    assert.equal(await inspector.getByText('Send notification', { exact: true }).count(), 0);
+    const incoming = page.waitForEvent('download');
+    await inspector.getByRole('button', { name: 'Original bytes' }).click();
+    assert.deepEqual(await readFile(await (await incoming).path()), Buffer.from([0, 1, 0, 255]));
+    await inspector.getByRole('button', { name: 'Close packet inspector' }).click();
+    await page.getByRole('region', { name: 'Packet observations map' }).waitFor();
+    assert.equal(await page.getByRole('navigation').getByRole('button', { name: 'Settings' }).count(), 0);
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages' }).click();
+    await page.getByText('Positionless packet').waitFor();
     await page.close();
   });
 });

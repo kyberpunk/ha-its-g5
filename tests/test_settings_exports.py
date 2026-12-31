@@ -43,6 +43,15 @@ def test_builtin_tiles_default_and_grid_preference():
         normalize_settings(grid, {"use_default_tiles": "false"})
 
 
+def test_explorer_access_defaults_to_administrators_and_validates_roles():
+    assert normalize_settings({}, {})["explorer_access"] == "administrators"
+    viewer = normalize_settings({}, {"explorer_access": "all_users"})
+    assert normalize_settings(viewer, {"retention_days": 10})["explorer_access"] == "all_users"
+    for role in ("guest", True, None, []):
+        with pytest.raises(ValueError, match="invalid_settings"):
+            normalize_settings({}, {"explorer_access": role})
+
+
 def test_pcap_preserves_slice_and_reception_time():
     record = {
         "payload": b"metadata\x00\x01\x02suffix", "link_type": 105,

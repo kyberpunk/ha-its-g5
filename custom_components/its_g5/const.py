@@ -5,6 +5,8 @@ DOMAIN = "its_g5"
 NAME = "ITS-G5 Explorer"
 PANEL_PATH = "its-g5"
 STATIC_URL = "/its_g5_assets"
+EXPLORER_ACCESS_ADMIN = "administrators"
+EXPLORER_ACCESS_ALL = "all_users"
 DEFAULTS = {
     "packet_topic": "its/+/packet",
     "status_topic": "its/+/status",
@@ -12,6 +14,7 @@ DEFAULTS = {
     "receiver_names": {},
     "retention_days": 30,
     "reserve_mb": 256,
+    "explorer_access": EXPLORER_ACCESS_ADMIN,
     "use_default_tiles": True,
     "tile_url": "",
     "tile_attribution": "",

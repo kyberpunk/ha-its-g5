@@ -5,8 +5,9 @@ import probatio
 from homeassistant import config_entries
 from homeassistant.components import mqtt
 from homeassistant.core import callback
+from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
 
-from .const import DEFAULTS, DOMAIN, NAME
+from .const import DEFAULTS, DOMAIN, EXPLORER_ACCESS_ADMIN, EXPLORER_ACCESS_ALL, NAME
 from .settings import normalize_settings
 
 
@@ -20,6 +21,13 @@ def _schema(settings):
         ),
         probatio.Required("reserve_mb", default=settings["reserve_mb"]): probatio.All(
             probatio.Coerce(int), probatio.Range(min=1, max=1048576)
+        ),
+        probatio.Optional("explorer_access", default=settings["explorer_access"]): SelectSelector(
+            SelectSelectorConfig(
+                options=[EXPLORER_ACCESS_ADMIN, EXPLORER_ACCESS_ALL],
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key="explorer_access",
+            )
         ),
     })
 
