@@ -44,8 +44,10 @@ _PAGE = {
 _TICKET_SECONDS = 60
 _TICKET_LIMIT = 64
 _SETTINGS_ERRORS = {
-    "invalid_settings": "Check the archive and notification settings.",
+    "invalid_settings": "Check the archive, map and notification settings.",
     "invalid_tiles": "Enter an HTTPS tile URL with {z}, {x}, {y} and its attribution.",
+    "invalid_native_map": "Check the Home Assistant Map lifetimes and marker limit.",
+    "confirm_mobile": "Confirm that other Home Assistant users may see mobile locations.",
     "invalid_destination": "Choose an available Home Assistant notification destination.",
 }
 
@@ -124,7 +126,7 @@ async def _map(runtime, connection, msg):
     mobile_since = None
     if msg["live"] and msg["mode"] == "latest":
         at_us = filters.get("end_us", time.time_ns() // 1000)
-        mobile_since = at_us - 5 * 60_000_000
+        mobile_since = at_us - runtime.settings.get("native_map_mobile_minutes", 5) * 60_000_000
     return await runtime.db(
         "map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"),
         msg["extent_only"], mobile_since,
@@ -154,15 +156,25 @@ async def _configure(runtime, connection, msg):
         raise ValueError("Change MQTT topic patterns in the Home Assistant integration options.")
     try:
         updated = normalize_settings(runtime.settings, changes)
+        if updated["native_map_enabled"] and updated["native_map_mobile"] and not (
+            runtime.settings["native_map_enabled"] and runtime.settings["native_map_mobile"]
+        ) and not msg["confirm_mobile"]:
+            raise ValueError("confirm_mobile")
         if set(changes) & {"notify_rules", "notify_companion_actions"}:
             targets = {item["id"] for item in notifications.destinations(runtime.hass, updated)}
             if any(rule["enabled"] and rule["destination"] not in targets for rule in updated["notify_rules"]):
                 raise ValueError("invalid_destination")
     except ValueError as err:
         raise ValueError(_SETTINGS_ERRORS.get(str(err), _SETTINGS_ERRORS["invalid_settings"])) from err
+    refresh_locations = any(
+        runtime.settings[key] != updated[key] for key in changes
+        if key.startswith("native_map_") or key in ("receivers", "retention_days")
+    )
     runtime.hass.config_entries.async_update_entry(runtime.entry, options=updated)
     runtime.settings = updated
     runtime._wake_storage.set()
+    if refresh_locations and runtime.native_map is not None:
+        await runtime.native_map.refresh()
     runtime.emit("status")
     return runtime.status()
 
@@ -206,6 +218,8 @@ async def _delete(runtime, connection, msg):
         deleted += batch
         if batch < 500:
             break
+    if deleted and runtime.native_map is not None and runtime.settings["native_map_enabled"]:
+        await runtime.native_map.refresh()
     runtime.emit("packets")
     return {"count": deleted, "deleted": deleted}
 
@@ -296,7 +310,8 @@ def register(hass):
         }, _map),
         "detail": ({probatio.Required("packet_id"): _ID}, _get_detail),
         "status": ({}, _status),
-        "configure": ({probatio.Required("settings"): dict}, _configure),
+        "configure": ({probatio.Required("settings"): dict,
+                       probatio.Optional("confirm_mobile", default=False): bool}, _configure),
         "destinations": ({}, _destinations),
         "notify": ({
             probatio.Required("packet_id"): _ID, probatio.Required("destination"): probatio.All(str, probatio.Length(max=100)),

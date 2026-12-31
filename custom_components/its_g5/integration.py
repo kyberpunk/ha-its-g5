@@ -13,7 +13,7 @@ from . import api
 from .const import DOMAIN, NAME, PANEL_PATH, STATIC_URL
 from .runtime import Explorer
 
-_PLATFORMS = [Platform.SENSOR]
+_PLATFORMS = [Platform.SENSOR, Platform.GEO_LOCATION]
 
 
 async def async_setup(hass, config):
@@ -56,9 +56,14 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     """Remove subscriptions and close the database after unloading entities."""
+    runtime = hass.data[DOMAIN]["runtime"]
+    if runtime.native_map is not None:
+        await runtime.native_map.stop()
     if not await hass.config_entries.async_unload_platforms(entry, _PLATFORMS):
+        if runtime.native_map is not None:
+            runtime.native_map.start()
         return False
     frontend.async_remove_panel(hass, PANEL_PATH)
-    runtime = hass.data[DOMAIN].pop("runtime")
+    hass.data[DOMAIN].pop("runtime")
     await runtime.stop()
     return True

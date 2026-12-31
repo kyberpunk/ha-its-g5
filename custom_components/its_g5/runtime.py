@@ -59,6 +59,7 @@ class Explorer:
         self.settings = {**DEFAULTS, **entry.data, **entry.options}
         self.path = Path(hass.config.path(DOMAIN, "archive.sqlite3"))
         self.archive = None
+        self.native_map = None
         self.counters = Counter()
         self.listeners = set()
         self.receiver_rows = {}
@@ -127,6 +128,8 @@ class Explorer:
         self.closing = True
         self.recording = False
         try:
+            if self.native_map is not None:
+                await self.native_map.stop()
             for unsubscribe in self._unsubscribers:
                 unsubscribe()
             self._wake_ingest.set()
@@ -278,6 +281,11 @@ class Explorer:
                 if not saved:
                     continue
                 since_update = True
+                if self.native_map is not None and self.settings["native_map_enabled"]:
+                    self.native_map.observe(
+                        {"id": packet_id, "receiver": row["receiver"], "topic": row["topic"],
+                         "received_us": row["received_us"]}, result,
+                    )
                 if first_live is not None and now_us() - first_live <= _AUTOMATIC_MAX_AGE_US:
                     allowed, suppressed = self._gate.select(self.settings["notify_rules"], row, result)
                     self.counters["notifications_suppressed"] += suppressed
@@ -445,4 +453,5 @@ class Explorer:
             "counters": dict(self.counters),
             "settings": settings,
             "receivers": rows,
+            "native_map": self.native_map.status if self.native_map is not None else None,
         }

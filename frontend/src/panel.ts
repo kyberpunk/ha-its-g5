@@ -3,7 +3,7 @@ import { button, element, input, labeled, select } from './dom';
 import { duration, errorText, identifier, localInput, localTime, messageTypes } from './format';
 import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
-import { settingsView } from './settings-view';
+import { settingsView, updateNativeSummary } from './settings-view';
 import { enumText, t } from './strings';
 import { SurfaceHistory } from './surfaces';
 import css from './styles.css';
@@ -598,6 +598,7 @@ class ItsG5Panel extends HTMLElement {
     this.recording.classList.toggle('active', status.recording === true);
     this.warnings.replaceChildren(...(status.warnings ?? []).map(warning => element('p', { className: 'warning', text: warning })));
     this.map.configure(status.settings ?? {});
+    if (this.tab === 'settings') updateNativeSummary(this.content, status);
     if (initial && this.tab === 'map' && this.visible) {
       this.map.mount();
       if (this.pendingMapFit) void this.fitMap();
@@ -620,8 +621,8 @@ class ItsG5Panel extends HTMLElement {
     if (!this.status) { this.content.replaceChildren(element('p', { text: t('loading') })); return; }
     this.content.replaceChildren(settingsView(this.status, {
       time: value => this.time(value), date: value => this.date(value),
-      configure: async (settings: Settings) => {
-        const updated = await this.call<Status>('configure', { settings });
+      configure: async (settings: Settings, confirmMobile?: boolean) => {
+        const updated = await this.call<Status>('configure', { settings, ...(confirmMobile ? { confirm_mobile: true } : {}) });
         this.applyStatus(updated);
         return updated;
       },

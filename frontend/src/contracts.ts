@@ -114,6 +114,14 @@ export interface Settings {
   use_default_tiles?: boolean;
   tile_url?: string;
   tile_attribution?: string;
+  native_map_enabled?: boolean;
+  native_map_rsus?: boolean;
+  native_map_intersections?: boolean;
+  native_map_hazards?: boolean;
+  native_map_mobile?: boolean;
+  native_map_infrastructure_days?: number;
+  native_map_mobile_minutes?: number;
+  native_map_limit?: number;
   receiver_names?: Record<string, string>;
   receivers?: string[];
   notify_rules?: Rule[];
@@ -131,6 +139,11 @@ export interface Receiver {
 
 export interface Status {
   settings?: Settings;
+  native_map?: {
+    counts: Record<'rsu' | 'intersection' | 'hazard' | 'mobile', number>;
+    omitted: number;
+    candidate_limit_reached?: boolean;
+  } | null;
   warnings?: string[];
   receivers?: Receiver[];
   storage_bytes?: number;

@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from .const import PAGE_LIMIT
+from .native_locations import DAY_US, SECOND_US, Locations
 
 _MIGRATIONS = (
     """
@@ -100,6 +101,38 @@ _MIGRATIONS = (
     CREATE INDEX IF NOT EXISTS packets_map_sources ON packets(receiver, station_id, received_us DESC, id DESC)
         WHERE message_type = 'MAPEM';
     CREATE INDEX IF NOT EXISTS locations_packet_intersection ON locations(packet_id, role, intersection_id, region, revision);
+    """,
+    """
+    CREATE TABLE denm_cutoffs (
+        action TEXT PRIMARY KEY,
+        reference_ms INTEGER NOT NULL,
+        until_us INTEGER NOT NULL,
+        packet_id INTEGER NOT NULL,
+        archive_ceiling INTEGER NOT NULL,
+        blocked INTEGER NOT NULL
+    );
+    CREATE INDEX denm_cutoffs_expiry ON denm_cutoffs(until_us, action);
+    CREATE TRIGGER remember_deleted_denm BEFORE DELETE ON packets
+    WHEN OLD.message_type = 'DENM' AND OLD.topic NOT GLOB 'lab/*' BEGIN
+        INSERT INTO denm_cutoffs(action, reference_ms, until_us, packet_id, archive_ceiling, blocked)
+            SELECT printf('%d:%d', fields ->> 'originating_station_id', fields ->> 'sequence_number'),
+                fields ->> 'reference_time', 1072915200000000 + (fields ->> 'reference_time') * 1000 + 86400000000,
+                OLD.id, (SELECT seq FROM sqlite_sequence WHERE name = 'packets'),
+                (fields ->> 'termination') IS NOT NULL OR NOT EXISTS (
+                    SELECT 1 FROM locations l WHERE l.packet_id = OLD.id AND l.role = 'event'
+                )
+            FROM packet_references
+            WHERE packet_id = OLD.id AND kind = 'denm_action'
+                AND (fields ->> 'originating_station_id') BETWEEN 0 AND 4294967295
+                AND (fields ->> 'sequence_number') BETWEEN 0 AND 65535
+                AND (fields ->> 'reference_time') >= 0
+                AND 1072915200000000 + (fields ->> 'reference_time') * 1000
+                    BETWEEN unixepoch('now') * 1000000 - 86400000000 AND OLD.received_us + 65000000
+            ON CONFLICT(action) DO UPDATE SET reference_ms = excluded.reference_ms, until_us = excluded.until_us,
+                packet_id = excluded.packet_id, archive_ceiling = excluded.archive_ceiling, blocked = excluded.blocked
+            WHERE (excluded.reference_ms, excluded.blocked, excluded.packet_id)
+                > (denm_cutoffs.reference_ms, denm_cutoffs.blocked, denm_cutoffs.packet_id);
+    END;
     """,
 )
 
@@ -441,6 +474,51 @@ class Archive:
         )]
         return row
 
+    def native_locations(self, settings, now_us):
+        """Reconcile recent projected metadata without loading the captured frames."""
+        suppressions = ((row["action"], tuple(row)[1:]) for row in self._db.execute(
+            "SELECT action, reference_ms, until_us, packet_id, archive_ceiling, blocked FROM denm_cutoffs WHERE until_us > ?",
+            (now_us,),
+        ))
+        candidates = Locations(settings, suppressions)
+        receivers = settings["receivers"]
+        allowed = f"AND p.receiver IN ({', '.join('?' for _ in receivers)})" if receivers else ""
+        fields = """p.id, p.topic, p.receiver, p.received_us, p.state, p.message_type,
+                    p.station_id, p.station_type, l.role, l.latitude, l.longitude, l.region, l.intersection_id"""
+        latest_infrastructure = now_us - min(settings["native_map_infrastructure_days"],
+                                             settings["retention_days"] or 36500) * DAY_US
+        query = """
+            WHERE p.message_type = ? AND p.received_us >= ? AND p.topic NOT GLOB 'lab/*'
+            {conditions}
+            ORDER BY p.received_us, p.id, l.ordinal
+        """
+        direct = f"SELECT {fields} FROM packets p JOIN locations l ON l.packet_id = p.id AND l.role = ?"
+        streams = []
+        if settings["native_map_intersections"]:
+            streams.append(self._db.execute(direct + query.format(conditions=allowed),
+                                            ("intersection", "MAPEM", latest_infrastructure, *receivers)))
+        for enabled, station_types, cutoff in (
+            ("rsus", "p.station_type = 15", latest_infrastructure),
+            ("mobile", "p.station_type BETWEEN 1 AND 11", now_us - settings["native_map_mobile_minutes"] * 60 * SECOND_US),
+        ):
+            if settings[f"native_map_{enabled}"]:
+                streams.append(self._db.execute(direct + query.format(conditions=f"AND {station_types} {allowed}"),
+                                                ("station", "CAM", cutoff, *receivers)))
+        if settings["native_map_hazards"]:
+            streams.append(self._db.execute(f"""
+                SELECT {fields}, r.fields FROM packets p
+                JOIN packet_references r ON r.packet_id = p.id AND r.kind = 'denm_action'
+                LEFT JOIN locations l ON l.packet_id = p.id AND l.role = 'event'
+                """ + query.format(conditions=allowed), ("DENM", now_us - DAY_US - 60 * SECOND_US, *receivers)))
+        for stream in streams:
+            for record in stream:
+                row = dict(record)
+                result = {**row, "locations": [row] if row["role"] else ()}
+                if "fields" in row:
+                    result["references"] = [json.loads(row["fields"])]
+                candidates.observe(row, result, now_us)
+        return candidates
+
     def query(self, filters, limit=100, cursor=None):
         limit = _limit(limit)
         where, args = _where(filters)
@@ -606,12 +684,20 @@ class Archive:
 
     def _delete(self, where, args, limit):
         with self._db:
-            return self._db.execute(f"""
+            deleted = self._db.execute(f"""
                 DELETE FROM packets WHERE id IN (
                     SELECT id FROM packets WHERE {where} ORDER BY received_us, id LIMIT ?
                 )
                 """, (*args, _limit(limit)),
             ).rowcount
+            if deleted:
+                self._db.execute("DELETE FROM denm_cutoffs WHERE until_us <= unixepoch('now') * 1000000")
+                self._db.execute("""
+                    DELETE FROM denm_cutoffs WHERE action IN (
+                        SELECT action FROM denm_cutoffs ORDER BY until_us DESC, action DESC LIMIT -1 OFFSET 4096
+                    )
+                """)
+            return deleted
 
     def stats(self):
         states = dict(self._db.execute("SELECT key, value FROM archive_state WHERE key != 'write_probe' AND value > 0"))

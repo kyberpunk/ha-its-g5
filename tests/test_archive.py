@@ -251,4 +251,4 @@ class TestArchive(unittest.TestCase):
         self.open_archive()
         self.assertEqual(self.archive.detail(packet_id)["payload"], self.record(10)["payload"])
         self.assertEqual(self.archive.map_points({})["items"], [])
-        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], 3)

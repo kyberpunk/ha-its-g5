@@ -7,7 +7,7 @@ import { enumText, t } from './strings';
 interface Actions {
   time(value?: number): string;
   date(value: string): number | undefined;
-  configure(settings: Settings): Promise<Status>;
+  configure(settings: Settings, confirmMobile?: boolean): Promise<Status>;
   destinations(): Promise<Destination[]>;
   deleteRange(start: number, end: number, confirm: boolean, previewToken?: string): Promise<{ count: number; deleted?: number; preview_token?: string }>;
   refresh(): void;
@@ -140,6 +140,74 @@ function tiles(settings: Settings, actions: Actions): HTMLElement {
   return title('tileSettings', form);
 }
 
+export function updateNativeSummary(container: HTMLElement, status: Status): void {
+  const summary = container.querySelector<HTMLElement>('[data-native-map-summary]');
+  if (!summary) return;
+  const native = status.native_map;
+  const counts = native?.counts;
+  const caption = status.settings?.native_map_enabled
+    ? t('nativeMapNumbers', { limit: status.settings.native_map_limit ?? 100 }) : t('nativeMapDisabled');
+  summary.replaceChildren(
+    element('p', { text: caption }),
+    ...(status.settings?.native_map_enabled ? [element('dl', { className: 'metrics compact' },
+      metric(t('nativeMapRsu'), String(counts?.rsu ?? 0)),
+      metric(t('nativeMapIntersection'), String(counts?.intersection ?? 0)),
+      metric(t('nativeMapHazard'), String(counts?.hazard ?? 0)),
+      metric(t('nativeMapMobile'), String(counts?.mobile ?? 0)),
+      metric(t('nativeMapOmitted'), String(native?.omitted ?? 0)),
+    )] : []),
+    ...(native?.candidate_limit_reached ? [element('p', { text: t('nativeMapBounded') })] : []),
+  );
+}
+
+function nativeMap(status: Status, settings: Settings, actions: Actions): HTMLElement {
+  const [shareLabel, share] = checkbox(t('nativeMapShare'), settings.native_map_enabled ?? false);
+  const [rsuLabel, rsu] = checkbox(t('nativeMapRsu'), settings.native_map_rsus ?? true);
+  const [intersectionLabel, intersection] = checkbox(t('nativeMapIntersection'), settings.native_map_intersections ?? true);
+  const [hazardLabel, hazard] = checkbox(t('nativeMapHazard'), settings.native_map_hazards ?? true);
+  const [mobileLabel, mobile] = checkbox(t('nativeMapMobile'), settings.native_map_mobile ?? false);
+  const [confirmLabel, confirm] = checkbox(t('nativeMapConfirm'), false);
+  const days = input('number', String(settings.native_map_infrastructure_days ?? 30), { min: '1', max: '90', required: '' });
+  const minutes = input('number', String(settings.native_map_mobile_minutes ?? 5), { min: '1', max: '60', required: '' });
+  const limit = input('number', String(settings.native_map_limit ?? 100), { min: '1', max: '500', required: '' });
+  const choices = element('fieldset', {}, element('div', { className: 'toolbar type-controls' },
+    rsuLabel, intersectionLabel, hazardLabel, mobileLabel), confirmLabel,
+    element('div', { className: 'form-grid' }, labeled(t('nativeMapDays'), days),
+      labeled(t('nativeMapMobileMinutes'), minutes), labeled(t('nativeMapLimit'), limit)));
+  const summary = element('div');
+  summary.dataset.nativeMapSummary = '';
+  const warning = element('p', { className: 'form-note', text: t('nativeMapPrivacy') });
+  warning.id = 'native-map-privacy';
+  share.setAttribute('aria-describedby', warning.id);
+  const form = element('form', {}, shareLabel, warning, choices);
+  let mobileActive = Boolean(settings.native_map_enabled && settings.native_map_mobile);
+  const update = () => {
+    choices.disabled = !share.checked;
+    const needsConfirmation = share.checked && mobile.checked && !mobileActive;
+    confirmLabel.hidden = !needsConfirmation;
+    confirm.required = needsConfirmation;
+    if (!needsConfirmation) confirm.checked = false;
+  };
+  share.addEventListener('change', update);
+  mobile.addEventListener('change', update);
+  update();
+  const section = title('nativeMap', summary, form);
+  updateNativeSummary(section, status);
+  formAction(form, t('save'), async () => {
+    const updated = await actions.configure({
+      native_map_enabled: share.checked, native_map_rsus: rsu.checked,
+      native_map_intersections: intersection.checked, native_map_hazards: hazard.checked,
+      native_map_mobile: mobile.checked, native_map_infrastructure_days: Number(days.value),
+      native_map_mobile_minutes: Number(minutes.value), native_map_limit: Number(limit.value),
+    }, confirm.checked);
+    mobileActive = Boolean(updated.settings?.native_map_enabled && updated.settings.native_map_mobile);
+    updateNativeSummary(section, updated);
+    update();
+    return t('saved');
+  });
+  return section;
+}
+
 function notifications(settings: Settings, actions: Actions): HTMLElement {
   const companion = input('text', (settings.notify_companion_actions ?? []).join(', '), { spellcheck: 'false' });
   const companionForm = element('form', {}, labeled(t('companionActions'), companion));
@@ -205,5 +273,6 @@ export function settingsView(status: Status, actions: Actions): HTMLElement {
   const settings = status.settings ?? {};
   const counters = Object.entries(status.counters ?? {}).map(([key, value]) => metric(key.replaceAll('_', ' '), String(value)));
   return element('div', { className: 'settings-grid' }, archive(status, settings, actions), receivers(status, settings, actions),
-    tiles(settings, actions), notifications(settings, actions), title('diagnostics', element('dl', { className: 'metrics' }, ...counters)));
+    tiles(settings, actions), nativeMap(status, settings, actions), notifications(settings, actions),
+    title('diagnostics', element('dl', { className: 'metrics' }, ...counters)));
 }

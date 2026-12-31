@@ -464,3 +464,39 @@ test('derived positions link to source geometry and DENM reports open their acti
     await page.close();
   });
 });
+
+test('native map sharing defaults to private and requires mobile confirmation', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto(url + '?grid');
+    await page.getByRole('navigation').getByRole('button', { name: 'Settings' }).click();
+    const settings = page.locator('.settings-card').filter({ has: page.getByRole('heading', { name: 'Home Assistant Map' }) });
+    const share = settings.getByRole('checkbox', { name: 'Share locations with Home Assistant' });
+    const mobile = settings.getByRole('checkbox', { name: 'Mobile stations' });
+    const confirmation = settings.getByRole('checkbox', { name: /I understand that mobile locations/ });
+    const save = settings.getByRole('button', { name: 'Save settings' });
+    await settings.getByText('Sharing is off.').waitFor();
+    assert.equal(await share.isChecked(), false);
+    assert.equal(await mobile.isDisabled(), true);
+    for (const name of ['Roadside units', 'Intersections', 'Reported hazards']) {
+      assert.equal(await settings.getByRole('checkbox', { name }).isChecked(), true);
+    }
+    await share.check();
+    await mobile.check();
+    await confirmation.waitFor();
+    await save.click();
+    assert.equal(await page.evaluate(() => window.requests.some(request => request.type === 'its_g5/configure')), false);
+    await confirmation.check();
+    await save.click();
+    await settings.getByText('Shared locations (limit 100)').waitFor();
+    const configured = await page.evaluate(() => window.requests.find(request => request.type === 'its_g5/configure'));
+    assert.equal(configured.settings.native_map_enabled, true);
+    assert.equal(configured.settings.native_map_mobile, true);
+    assert.equal(configured.confirm_mobile, true);
+    await share.uncheck();
+    await save.click();
+    await settings.getByText('Sharing is off.').waitFor();
+    assert.equal(await page.evaluate(() => window.requests.filter(request => request.type === 'its_g5/configure').at(-1).settings.native_map_enabled), false);
+    await page.close();
+  });
+});

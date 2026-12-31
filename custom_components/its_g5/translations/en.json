@@ -41,6 +41,15 @@
     }
   },
   "entity": {
+    "geo_location": {
+      "rsu": {"name": "ITS-G5 · Roadside unit {identifier}"},
+      "intersection": {"name": "ITS-G5 · Intersection {identifier}"},
+      "hazard": {"name": "ITS-G5 · Hazard reported"},
+      "accident": {"name": "ITS-G5 · Accident reported"},
+      "roadworks": {"name": "ITS-G5 · Roadworks reported"},
+      "stationary_vehicle": {"name": "ITS-G5 · Stationary vehicle reported"},
+      "mobile": {"name": "ITS-G5 · Mobile station"}
+    },
     "sensor": {
       "connection": {"name": "Reported connection", "state": {"online": "Online", "offline": "Offline"}},
       "packet_count": {"name": "Archived packet count"},

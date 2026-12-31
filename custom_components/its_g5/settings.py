@@ -84,6 +84,12 @@ def normalize_settings(current: dict, changes: dict) -> dict:
     settings["reserve_mb"] = _integer(settings["reserve_mb"], 1, 1048576)
     if type(settings["use_default_tiles"]) is not bool:
         raise ValueError("invalid_tiles")
+    for key in ("enabled", "rsus", "intersections", "hazards", "mobile"):
+        if type(settings[f"native_map_{key}"]) is not bool:
+            raise ValueError("invalid_native_map")
+    for key, maximum in (("infrastructure_days", 90), ("mobile_minutes", 60), ("limit", 500)):
+        if type(settings[f"native_map_{key}"]) is not int or not 1 <= settings[f"native_map_{key}"] <= maximum:
+            raise ValueError("invalid_native_map")
     tile = _string(settings["tile_url"], 500, True)
     attribution = _string(settings["tile_attribution"], 300, True)
     if tile:
