@@ -9,10 +9,9 @@ const require = createRequire(new URL("../frontend/package.json", import.meta.ur
 const { chromium } = require("playwright");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const origin = `http://127.0.0.1:${process.env.ITS_G5_HA_PORT ?? "18123"}`;
-const session = JSON.parse(execFileSync("docker", [
-  "compose", "-p", "its-g5-lab", "-f", "compose.lab.yaml",
-  "exec", "-T", "ha", "cat", "/config/.its_g5_lab_session.json",
-], { cwd: root, encoding: "utf8" }));
+const compose = ["compose", "-p", "its-g5-lab", "-f", "compose.lab.yaml", "exec", "-T", "ha"];
+const lab = (...args) => execFileSync("docker", [...compose, ...args], { cwd: root, encoding: "utf8" });
+const session = JSON.parse(lab("cat", "/config/.its_g5_lab_session.json"));
 
 const output = process.env.ITS_G5_SCREENSHOTS ?? new URL("../frontend/test-results/lab/", import.meta.url);
 await mkdir(output, { recursive: true });
@@ -22,11 +21,88 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 
+const nativeDashboards = [];
+let seeded = false;
+let ownerPage;
+const ws = (page, message) => page.evaluate(request => document.querySelector("home-assistant").hass.callWS(request), message);
+
+function monitorSocketErrors(page, errors) {
+  const messages = payload => typeof payload === "string" && /^[{[]/.test(payload)
+    ? [JSON.parse(payload)].flat() : [];
+  page.on("websocket", socket => {
+    const pending = new Map();
+    socket.on("framesent", ({ payload }) => {
+      for (const request of messages(payload)) {
+        if (request.id && request.type) pending.set(request.id, request.type);
+      }
+    });
+    socket.on("framereceived", ({ payload }) => {
+      for (const reply of messages(payload)) {
+        if (reply.type !== "result") continue;
+        if (reply.error) errors.push(`${pending.get(reply.id)} (${reply.error.code})`);
+        pending.delete(reply.id);
+      }
+    });
+  });
+}
+
+async function monitorRejections(context) {
+  await context.addInitScript(() => {
+    window.addEventListener("unhandledrejection", event => {
+      if (event.reason && typeof event.reason === "object" && !(event.reason instanceof Error)) {
+        console.error("[HA rejection]", JSON.stringify({ code: event.reason.code, message: event.reason.message }));
+      }
+    });
+  });
+}
+
+async function waitForStreetTiles(panel) {
+  const tiles = panel.locator(".map-tiles img.leaflet-tile");
+  await tiles.first().waitFor({ state: "attached" });
+  await panel.evaluate(async element => {
+    const deadline = performance.now() + 18000;
+    do {
+      const tiles = [...element.shadowRoot.querySelectorAll(".map-tiles img.leaflet-tile")];
+      if (tiles.length && tiles.every(tile => tile.complete && tile.naturalWidth > 0)) return;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (performance.now() < deadline);
+    throw Error("The visible Home Assistant street tiles did not finish loading.");
+  });
+}
+
+async function showNativeMap(page, url, expected) {
+  await page.goto(`${origin}/${url}`);
+  const map = page.locator("hui-map-card ha-map");
+  await map.waitFor({ timeout: 30_000 });
+  await map.locator(".maplibregl-canvas, .leaflet-tile-loaded").first().waitFor({ timeout: 30_000 });
+  await map.locator("ha-entity-marker, .cluster-marker").first().waitFor({ timeout: 30_000 });
+  const actual = await map.evaluate(element => element.entities.map(entry => typeof entry === "string" ? entry : entry.entity_id));
+  assert(expected.every(entity => actual.includes(entity)), `${url}: ${JSON.stringify(actual)}`);
+}
+
+async function addMapDashboard(page, title, url, config) {
+  const dashboard = await ws(page, {
+    type: "lovelace/dashboards/create", title, url_path: url, show_in_sidebar: false, require_admin: true,
+  });
+  nativeDashboards.push(dashboard.id);
+  await ws(page, { type: "lovelace/config/save", url_path: url, config });
+}
+
 try {
+  seeded = true;
+  const { receiver_suffix: fixtureSuffix } = JSON.parse(
+    lab("python", "/lab/tests/lab_smoke.py", "--native-browser").trim().split("\n").at(-1),
+  );
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
-  const page = await desktop.newPage();
+  await monitorRejections(desktop);
+  const page = ownerPage = await desktop.newPage();
   const pageErrors = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const socketErrors = [];
+  monitorSocketErrors(page, socketErrors);
+  page.on("pageerror", error => pageErrors.push(`${new URL(page.url()).pathname}: ${error.stack || error.message}`));
+  page.on("console", message => {
+    if (message.text().startsWith("[HA rejection]")) pageErrors.push(message.text());
+  });
   await page.goto(`${origin}/its-g5`);
   await page.locator("input[name=username]").fill("lab-owner");
   await page.locator("input[name=password]").fill(session.owner_password);
@@ -37,29 +113,83 @@ try {
   await panel.getByText("Messages", { exact: true }).first().waitFor();
   await panel.getByLabel("Packet observations map", { exact: true }).waitFor();
   const mapReadyMs = Math.round(performance.now() - loginStarted);
-  await panel.getByRole("combobox", { name: /Received/ }).selectOption("lastWeek");
-  await panel.getByRole("button", { name: "Apply filters", exact: true }).click();
-  await panel.locator(".marker").first().waitFor();
+  const filters = panel.getByRole("button", { name: /^Filters(?: \(\d+\))?$/ });
+  const filter = panel.getByRole("dialog", { name: "Filters" });
+  await filters.click();
+  await filter.getByLabel("Search", { exact: true }).fill(fixtureSuffix);
+  await filter.getByRole("button", { name: "Apply filters", exact: true }).click();
+  await panel.getByRole("button", { name: "Fit points", exact: true }).click();
+  await panel.locator(".g5-marker").first().waitFor();
+  await waitForStreetTiles(panel);
   await page.screenshot({ path: out("desktop-map.png") });
 
-  await panel.locator(".marker").first().click();
-  await panel.locator(".pick-row").first().waitFor();
-  await panel.getByRole("navigation").getByRole("button", { name: "Messages", exact: true }).click();
-  await panel.locator(".packet-type").filter({ hasText: "CAM" }).first().waitFor();
-  await panel.getByText("Stations", { exact: true }).first().click();
-  await panel.getByText("Settings", { exact: true }).first().click();
+  const navigation = panel.getByRole("navigation");
+  await filters.click();
+  await filter.getByRole("combobox", { name: /^Message type/ }).selectOption("SPATEM");
+  await filter.getByRole("button", { name: "Apply filters", exact: true }).click();
+  await panel.getByRole("button", { name: "Fit points", exact: true }).click();
+  await panel.locator(".g5-marker[data-kind=derived]").first().click();
+  await panel.locator(".pick").getByRole("button", { name: "Source MAPEM" }).waitFor();
+  await panel.locator(".pick").getByRole("button", { name: "Inspect packet" }).click();
+  const inspector = panel.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Close packet inspector" }) });
+  await inspector.getByText("SPATEM", { exact: true }).first().waitFor();
+  await inspector.getByRole("link", { name: "Source MAPEM" }).click();
+  await inspector.getByText("MAPEM", { exact: true }).first().waitFor();
+  await panel.getByRole("button", { name: "Close packet inspector" }).click();
+  await navigation.getByRole("button", { name: "Messages", exact: true }).click();
+  await panel.locator(".packet-type").filter({ hasText: "SPATEM" }).first().waitFor();
+  await navigation.getByRole("button", { name: "Map", exact: true }).click();
+  await panel.getByRole("button", { name: "Expand packet drawer" }).click();
+  assert.equal(await panel.locator(".packet-drawer").getAttribute("data-size"), "expanded");
+  await page.keyboard.press("Escape");
+  assert.equal(await panel.locator(".packet-drawer").getAttribute("data-size"), "preview");
+  await navigation.getByRole("button", { name: "Stations", exact: true }).click();
+  await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+  await panel.getByText("Home Assistant Map", { exact: true }).waitFor();
+
+  const shared = (await ws(page, { type: "get_states" }))
+    .filter(entity => entity.attributes.source === "its_g5").map(entity => entity.entity_id);
+  assert.equal(shared.length, 4);
+  const dashboards = await ws(page, { type: "lovelace/dashboards/list" });
+  const defaultMap = dashboards.some(dashboard => dashboard.url_path === "map") ? "map" : "its-g5-lab-map";
+  if (defaultMap !== "map") {
+    await addMapDashboard(page, "Map", defaultMap, { strategy: { type: "map" } });
+  }
+  await showNativeMap(page, defaultMap, shared);
+  await page.screenshot({ path: out("native-map.png") });
+  const sourceCard = "its-g5-lab-source";
+  await addMapDashboard(page, "ITS-G5 locations", sourceCard, {
+    views: [{ title: "ITS-G5 locations", cards: [{ type: "map", geo_location_sources: ["its_g5"] }] }],
+  });
+  await showNativeMap(page, sourceCard, shared);
 
   const mobile = await browser.newContext({
-    viewport: { width: 412, height: 915 },
+    viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    colorScheme: "dark",
     acceptDownloads: true,
     storageState: await desktop.storageState(),
   });
+  await monitorRejections(mobile);
   const phone = await mobile.newPage();
+  monitorSocketErrors(phone, socketErrors);
+  phone.on("pageerror", error => pageErrors.push(`${new URL(phone.url()).pathname}: ${error.stack || error.message}`));
+  phone.on("console", message => {
+    if (message.text().startsWith("[HA rejection]")) pageErrors.push(message.text());
+  });
+  await phone.goto(`${origin}/its-g5`);
+  const phonePanel = phone.locator("its-g5-panel");
+  await phonePanel.getByRole("button", { name: "Filters", exact: true }).click();
+  const phoneFilters = phonePanel.getByRole("dialog", { name: "Filters" });
+  await phoneFilters.getByLabel("Search", { exact: true }).fill(fixtureSuffix);
+  await phoneFilters.getByRole("button", { name: "Apply filters", exact: true }).click();
+  await phonePanel.getByRole("button", { name: "Fit points", exact: true }).click();
+  await phonePanel.locator(".g5-marker").first().waitFor();
+  await waitForStreetTiles(phonePanel);
+  await phone.screenshot({ path: out("mobile-map.png") });
   const packetStarted = performance.now();
   await phone.goto(`${origin}/its-g5/packet/${session.restart_sample.id}`);
-  const phonePanel = phone.locator("its-g5-panel");
   await phonePanel.locator(".tags").getByText(/signed.*unverified/i).waitFor({ timeout: 30000 });
   const packetReadyMs = Math.round(performance.now() - packetStarted);
   await phone.screenshot({ path: out("mobile-packet.png") });
@@ -67,9 +197,17 @@ try {
   await phonePanel.getByRole("button", { name: "Original bytes", exact: true }).click();
   const download = await downloadPromise;
   assert.equal((await readFile(await download.path())).toString("hex"), session.restart_sample.raw_hex);
-  assert.deepEqual(pageErrors, []);
-  console.log("The panel loaded in Home Assistant. Map, Messages, Stations, Settings and the mobile packet deep link were exercised.");
+  assert.deepEqual(pageErrors, [], socketErrors.join(", "));
+  console.log("Explorer, the standard Home Assistant Map, the source-only map card, and the mobile packet download passed.");
   console.log(JSON.stringify({ mapReadyAfterLoginMs: mapReadyMs, mobilePacketReadyMs: packetReadyMs }));
+} catch (error) {
+  if (ownerPage) await ownerPage.screenshot({ path: out("browser-failure.png") }).catch(() => undefined);
+  throw error;
 } finally {
-  await browser.close();
+  try {
+    for (const id of nativeDashboards) await ws(ownerPage, { type: "lovelace/dashboards/delete", dashboard_id: id });
+  } finally {
+    await browser.close();
+    if (seeded) lab("python", "/lab/tests/lab_smoke.py", "--setup-only");
+  }
 }

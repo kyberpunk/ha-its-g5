@@ -17,6 +17,7 @@ Run the isolated Docker acceptance tests from the repository root. The lab binds
 ```sh
 tools/run_lab.sh
 docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py
+docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py --native
 docker run --rm --volume "$PWD:/github/workspace:ro" ghcr.io/home-assistant/hassfest
 ```
 
@@ -26,18 +27,18 @@ The smoke harness leaves the lab up. Use `docker compose -p its-g5-lab -f compos
 uv run --with 'pycrate==0.8.1' --with 'paho-mqtt==2.1.0' python tools/publish_fixtures.py --host 127.0.0.1 --port 11883
 ```
 
-For browser acceptance, run the smoke test first, then enable browser onboarding for the disposable lab and run the live browser case.
+For browser acceptance, run the smoke test first, then enable browser onboarding for the disposable lab and run the live browser case. The lab enables Recorder for geolocation entities so the native map can use Home Assistant’s normal frontend services.
 
 ```sh
 tools/enable_lab_browser.sh
 node tests/lab_browser.mjs
 ```
 
-Playwright also accepts a locally installed Chromium via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The browser case opens the desktop sidebar, visits its four tabs, opens a signed packet from a portrait deep link and compares its downloaded bytes to the MQTT sample.
+Playwright also accepts a locally installed Chromium via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The browser case follows a derived SPATEM marker to its MAPEM source, checks the packet drawer and other tabs, and compares a mobile download to the original MQTT bytes. It checks the standard Home Assistant Map strategy and a Map card using only the `its_g5` geolocation source. The browser case uses temporary dashboard configurations and the `native-fixtures/its/+/packet` topic on the disposable broker. It removes its temporary dashboards, disables sharing and restores the lab topic at the end.
 
-Browser test captures go to `frontend/test-results/lab/` by default. The documentation’s desktop capture shows synthetic packets over a rendered Prague street map. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+Browser test captures go to `frontend/test-results/lab/` by default. The documentation shows synthetic packets and shared locations on rendered Prague street maps. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
-[Desktop map](docs/screenshots/desktop-map.png) · [Mobile packet inspector](docs/screenshots/mobile-packet.png)
+[Desktop map](docs/screenshots/desktop-map.png) · [Mobile map](docs/screenshots/mobile-map.png) · [Mobile packet inspector](docs/screenshots/mobile-packet.png) · [Home Assistant Map](docs/screenshots/native-map.png)
 
 ## Environments exercised
 
@@ -45,7 +46,9 @@ Browser test captures go to `frontend/test-results/lab/` by default. The documen
 - Home Assistant Container 2026.12.4, Python 3.14.10, SQLite 3.53.4, pycrate 0.8.1 and Mosquitto 2.0.23. The end-to-end subscription used Home Assistant MQTT, with the binary payload supplied to the integration unchanged.
 - Under ARM64 emulation, the matching Home Assistant image installed pycrate 0.8.1 and decoded the synthetic suite with the same classifications. The x86-64 Docker and browser measurements do not establish Raspberry Pi performance.
 - TShark 4.6.9 independently opened the PCAP generated through the Home Assistant download API. It agreed on all nine included ITS message IDs and station IDs. The smoke test also checked the exact PCAP frame bytes and reception timestamp for an inspected CAM.
-- Both Chromium panel tests passed. In one live Home Assistant run, the 1440 × 1000 desktop map was ready 1.68 seconds after login, and the 412 × 915 mobile packet was ready 1.55 seconds after navigation.
+- The map upgrade passed 44 Python tests and 15 Playwright tests. The browser suite exercised 360 and 390 CSS-pixel widths, narrow landscape, HA light and dark themes, keyboard and touch gestures, repeated map mounts and blocked or delayed device location.
+- In the live Docker browser run, the 1440 × 1000 map was ready 939 ms after login and the 390 × 844 inspector was ready 342 ms after navigation. These numbers include the local Home Assistant frontend and exclude waiting for all street tiles.
+- Smoke tests passed in both an established lab and a fresh Home Assistant 2026.12.4 configuration. The archive migration adds bounded DENM action cutoffs and preserves existing packets and their original bytes.
 
 ## Docker throughput sample
 
@@ -61,6 +64,18 @@ A separate 30-second run at 50 packets/s committed all 1,500 frames with zero dr
 
 The Home Assistant container used about 395 MiB during local testing, including Home Assistant itself. WAL growth reflects checkpoint timing and is distinct from long-term archive growth.
 
+### Map upgrade comparison
+
+The same five-second synthetic CAM workload was run before and after the map upgrade. Both runs committed every frame. The upgraded run also queried the latest map layer on every poll.
+
+| Target packets/s | Committed in each run | Before list p95 | After list p95 | After map p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 2.71 ms | 1.87 ms | 5.67 ms |
+| 10 | 50 | 3.43 ms | 3.50 ms | 6.05 ms |
+| 50 | 250 | 7.80 ms | 6.84 ms | 5.73 ms |
+
+Two ten-second bursts of 500 identical synthetic roadside-unit frames each committed all 500 with zero drops. With sharing off, list and map p95 were 11.66 ms and 8.44 ms. With sharing enabled, they were 13.71 ms and 7.50 ms, and Home Assistant recorded one geolocation state change for one marker. The lab container used 348 MiB after the tests, including Home Assistant and Recorder. These short runs describe local x86-64 Docker behavior.
+
 ## Coverage
 
 | Area | Evidence |
@@ -68,7 +83,9 @@ The Home Assistant container used about 395 MiB during local testing, including 
 | Configuration and receive | Setup errors for missing MQTT and overlapping topics, two receiver IDs, retained status, ignored retained packet replay, original frame bytes with embedded zeros and invalid UTF-8. |
 | Archive | Exact duplicate BLOBs survive reopening and HA restart. An original packet and its ID also survived a forced container stop. Live reception also resumed after a broker restart. Cursor pagination, grouped counts, station queries, explicit deletion, deletion preview cutoff, retention, migrations, backup snapshot, low-space pause and read continuity covered. |
 | Decoder | Synthetic CAM, DENM, MAPEM, SPATEM, SREM and SSEM using protocol version 2. Includes both signer identifier forms, an encrypted envelope, absent plaintext, malformed and unsupported records, reserved values, field path and unit assertions, and large integer values. Both signer forms remain unverified. |
-| History and map | Latest and observation queries, historical MAPEM attribution for SPATEM, ambiguous or later source exclusion in archive tests, and inspection with tiles disabled. |
+| History and map | Latest and repeated observation queries, DENM action history, historical MAPEM attribution for SPATEM, fit across the antimeridian and beyond the first 500 results, late replies, and inspection with tiles disabled. |
+| Map tiles | Authenticated same-origin requests for HA tiles, grid with zero tile requests, custom HTTPS requests without HA authorization, retry after failure, abort on provider change and blob URL disposal. |
+| Native map | Disabled by default, verified with two synthetic receivers, two intersections per MAPEM, duplicate and cancelled hazards, stale replay suppression, receiver allowlists, expiry under a test clock, capped entities, deletion and reload. A regular user sees intentionally shared states and is denied Explorer data. |
 | Downloads | Single-packet original bytes and JSON, multi-packet IEEE 802.11 PCAP, single-use signed download URL, valid integer and bit-string representation, and unauthenticated access rejected. |
 | Notifications and access | Manual local notification for a malformed packet, service call result reporting, disabled and filtered rule behavior, cooldowns and DENM suppression under a test clock, lab traffic excluded from automatic dispatch, configure and download denied for a regular HA user. |
 | Packaging | Bundled panel, local HA brand images, clean setup from the extracted install ZIP in a separate HA Docker instance, and official hassfest with zero invalid integrations. |

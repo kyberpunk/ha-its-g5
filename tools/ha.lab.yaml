@@ -4,3 +4,8 @@ api:
 logger:
   default: warning
 system_health:
+
+recorder:
+  include:
+    domains:
+      - geo_location

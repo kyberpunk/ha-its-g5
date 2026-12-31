@@ -17,6 +17,8 @@ from paho.mqtt import client as mqtt
 BASE_URL = "http://127.0.0.1:8123"
 SESSION = Path("/config/.its_g5_lab_session.json")
 WRONG_FRAME = b"\x00\xff\x00bad"
+LAB_TOPIC = "lab/its/+/packet"
+NATIVE_TOPIC = "native-fixtures/its/+/packet"
 
 
 class CommandFailed(AssertionError):
@@ -129,7 +131,7 @@ async def prepare(http, token, socket):
     entries = await http_json(http, "GET", "/api/config/config_entries/entry", token=token)
     domains = {item["domain"]: item for item in entries}
     settings = {
-        "packet_topic": "lab/its/+/packet", "status_topic": "lab/its/+/status",
+        "packet_topic": LAB_TOPIC, "status_topic": "lab/its/+/status",
         "receivers": "", "retention_days": 0, "reserve_mb": 1,
     }
     if "its_g5" not in domains and "mqtt" not in domains:
@@ -153,10 +155,32 @@ async def prepare(http, token, socket):
         lambda: socket.call("its_g5/status"), lambda result: result["mqtt_subscribed"],
         timeout=90, ignore_errors={"unknown_command", "unavailable"},
     )
-    assert status["settings"]["packet_topic"] == settings["packet_topic"], status
-    await socket.call("its_g5/configure", settings={"reserve_mb": 1, "retention_days": None, "notify_rules": []})
     entries = await http_json(http, "GET", "/api/config/config_entries/entry", token=token)
-    return next(item["entry_id"] for item in entries if item["domain"] == "its_g5")
+    entry_id = next(item["entry_id"] for item in entries if item["domain"] == "its_g5")
+    if status["settings"]["packet_topic"] == NATIVE_TOPIC:
+        await set_lab_topic(http, token, socket, entry_id, LAB_TOPIC)
+    else:
+        assert status["settings"]["packet_topic"] == LAB_TOPIC, status
+    await socket.call("its_g5/configure", settings={
+        "reserve_mb": 1, "retention_days": None, "notify_rules": [], "receivers": [], "native_map_enabled": False,
+    })
+    return entry_id
+
+
+async def set_lab_topic(http, token, owner, entry_id, topic, receivers=()):
+    assert topic in (LAB_TOPIC, NATIVE_TOPIC)
+    path = "/api/config/config_entries/options/flow"
+    flow = await http_json(http, "POST", path, token=token, json={"handler": entry_id})
+    result = await http_json(http, "POST", f"{path}/{flow['flow_id']}", token=token, json={
+        "packet_topic": topic, "status_topic": topic.removesuffix("/packet") + "/status",
+        "receivers": ", ".join(receivers), "retention_days": 0, "reserve_mb": 1,
+    })
+    assert result["type"] == "create_entry", result
+    await eventually(
+        lambda: owner.call("its_g5/status"),
+        lambda status: status["settings"]["packet_topic"] == topic and status["mqtt_subscribed"],
+        ignore_errors={"unavailable"}, timeout=60,
+    )
 
 
 def publish(messages):
@@ -277,6 +301,8 @@ async def exercise(http, token, owner, session, entry_id):
     now = await owner.call("its_g5/map", filters=filters)
     observations = await owner.call("its_g5/map", filters=filters, mode="observations", bounds=[-180, -90, 180, 90])
     assert observations["items"] and now["items"], (observations, now)
+    extent = await owner.call("its_g5/map", filters=filters, mode="observations", extent_only=True, limit=1)
+    assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
     mapem = next(row for row in rows if row["message_type"] == "MAPEM")
     spatem_detail = await owner.call("its_g5/detail", packet_id=spatem["id"])
@@ -316,7 +342,7 @@ async def exercise(http, token, owner, session, entry_id):
     member_token = (await authorize(http, "lab-viewer", session["member_password"]))["access_token"]
     member = await Socket.open(http, member_token)
     for command, args in (
-        ("list", {}), ("detail", {"packet_id": cam["id"]}), ("status", {}),
+        ("list", {}), ("map", {}), ("detail", {"packet_id": cam["id"]}), ("status", {}),
         ("configure", {"settings": {"reserve_mb": 1}}), ("subscribe", {}),
         ("download", {"packet_ids": [cam["id"]], "format": "raw"}),
     ):
@@ -361,6 +387,108 @@ async def exercise(http, token, owner, session, entry_id):
     session["restart_sample"] = {"id": cam["id"], "raw_hex": samples[cam["id"]].hex()}
     SESSION.write_text(json.dumps(session))
     print(f"Docker smoke passed for {len(rows)} binary receptions, archive queries, exports, notifications, permissions, reload and deletion.")
+
+
+async def native_states(socket):
+    states = await socket.call("get_states")
+    return [state for state in states if state["entity_id"].startswith("geo_location.")
+            and state["attributes"].get("source") == "its_g5"]
+
+
+async def exercise_native(http, token, owner, session, entry_id, *, browser=False):
+    sys.path.insert(0, "/lab")
+    from tools.fixtures import native_fixtures
+
+    run = secrets.token_hex(4)
+    fixtures = {label: (f"{receiver}-{run}", data) for receiver, label, data in native_fixtures()}
+    receivers = sorted({receiver for receiver, _ in fixtures.values()})
+    assert len(receivers) == 2, receivers
+    await set_lab_topic(http, token, owner, entry_id, NATIVE_TOPIC, receivers)
+    keep_for_browser = False
+
+    async def send(*labels):
+        messages = [(NATIVE_TOPIC.replace("+", fixtures[label][0]), fixtures[label][1], False) for label in labels]
+        await asyncio.to_thread(publish, messages)
+
+    async def count(expected):
+        return await eventually(lambda: native_states(owner), lambda states: len(states) == expected)
+
+    try:
+        await owner.call("its_g5/configure", settings={
+            "native_map_enabled": False, "native_map_rsus": True, "native_map_intersections": True,
+            "native_map_hazards": True, "native_map_mobile": False, "native_map_limit": 100,
+        })
+        began = time.time_ns() // 1000
+        initial = ("rsu", "rsu-repeat", "mapem", "spatem", "hazard", "hazard-update", "mobile", "positionless")
+        await send(*initial)
+        archived = await eventually(
+            lambda: owner.call("its_g5/list", filters={"start_us": began}),
+            lambda result: len(result["items"]) == len(initial)
+            and all(row["state"] != "pending" for row in result["items"]),
+        )
+        assert not await native_states(owner), "Archive ingestion created locations while sharing was off"
+        await owner.call("its_g5/configure", settings={"native_map_enabled": True})
+        states = await count(4)
+        entities = {state["attributes"]["friendly_name"]: state["entity_id"] for state in states}
+        assert sum("Intersection" in name for name in entities) == 2, entities
+        assert sum("Roadside unit" in name for name in entities) == 1, entities
+        assert all({"latitude", "longitude", "source"} <= state["attributes"].keys()
+                   and not {"receiver", "raw", "packet_id", "topic"} & state["attributes"].keys() for state in states)
+        member_token = (await authorize(http, "lab-viewer", session["member_password"]))["access_token"]
+        member = await Socket.open(http, member_token)
+        try:
+            assert {state["entity_id"] for state in await native_states(member)} == set(entities.values())
+            await member.call("its_g5/map", expected_error="unauthorized")
+        finally:
+            await member.close()
+
+        if browser:
+            keep_for_browser = True
+            print(json.dumps({"receiver_suffix": run}))
+            return
+
+        await send("hazard-end", "hazard")
+        current = await count(3)
+        assert all("Intersection" in state["attributes"]["friendly_name"]
+                   or "Roadside unit" in state["attributes"]["friendly_name"] for state in current)
+        await http_json(http, "POST", f"/api/config/config_entries/entry/{entry_id}/reload", token=token)
+        await eventually(lambda: owner.call("its_g5/status"), lambda status: status["mqtt_subscribed"],
+                         ignore_errors={"unavailable"})
+        await count(3)
+        await owner.call("its_g5/configure", settings={"native_map_limit": 2})
+        await count(2)
+        await owner.call("its_g5/configure", settings={"native_map_limit": 100})
+        await count(3)
+        await owner.call("its_g5/configure", settings={"native_map_mobile": True}, expected_error="invalid_input")
+        await owner.call("its_g5/configure", settings={"native_map_mobile": True}, confirm_mobile=True)
+        await count(4)
+        await send("mobile-update", "mobile-other")
+        await count(5)
+        await owner.call("its_g5/configure", settings={"native_map_mobile": False})
+        await count(3)
+        await owner.call("its_g5/configure", settings={"receivers": [fixtures["rsu-repeat"][0]]})
+        await count(1)
+        await owner.call("its_g5/configure", settings={"receivers": receivers})
+        await count(3)
+        # Delete only the retained geometry packet. SPATEM alone cannot publish locations.
+        geometry = next(row for row in archived["items"] if row["message_type"] == "MAPEM")
+        interval = {"start_us": geometry["received_us"], "end_us": geometry["received_us"] + 1}
+        preview = await owner.call("its_g5/delete", **interval)
+        assert preview["count"] == 1, preview
+        await owner.call("its_g5/delete", confirm=True, preview_token=preview["preview_token"], **interval)
+        await count(1)
+        await owner.call("its_g5/configure", settings={"native_map_enabled": False})
+        await count(0)
+        await owner.call("its_g5/configure", settings={"native_map_enabled": True})
+        await count(1)
+        await owner.call("its_g5/configure", settings={"native_map_enabled": False})
+        await count(0)
+        assert (await owner.call("its_g5/list", filters={"start_us": began}))["items"]
+        print("Native states passed opt-in, receiver deduplication, two intersections, hazard cancellation and replay, reload, cap, deletion and regular-user visibility.")
+    finally:
+        if not keep_for_browser:
+            await owner.call("its_g5/configure", settings={"native_map_enabled": False})
+            await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC)
 
 
 async def broker_state_check(owner, connected):
@@ -412,12 +540,14 @@ async def restart_check(http, owner):
     await eventually(lambda: owner.call("its_g5/status"), bool, ignore_errors={"unknown_command", "unavailable"})
     assert await get_export(http, owner, [sample["id"]], "raw") == bytes.fromhex(sample["raw_hex"])
     await owner.call("its_g5/detail", packet_id=sample["id"])
+    assert not await native_states(owner)
     print("Original bytes and immutable packet ID survived Home Assistant restart.")
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup-only", action="store_true")
+    parser.add_argument("--native-browser", action="store_true", help="Keep synthetic native markers active for browser checks")
     parser.add_argument("--check-restart", action="store_true")
     parser.add_argument("--broker-state", choices=("up", "down"))
     args = parser.parse_args()
@@ -430,9 +560,12 @@ async def main():
             await restart_check(http, owner)
         else:
             entry_id = await prepare(http, token, owner)
-            if not args.setup_only:
+            if args.native_browser:
+                await exercise_native(http, token, owner, session, entry_id, browser=True)
+            elif not args.setup_only:
                 check_rule_gate()
                 await exercise(http, token, owner, session, entry_id)
+                await exercise_native(http, token, owner, session, entry_id)
         await owner.close()
 
 

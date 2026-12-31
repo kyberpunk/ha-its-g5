@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Replaced the Explorer map with a bundled Leaflet map, responsive filters and packet drawer, and persistent manual views. Fit points uses the full matching extent. Latest DENM positions follow action updates, and observation clusters count packet receptions.
+- Added optional sharing of current roadside units, intersections, reported hazards and mobile positions as Home Assistant geolocation entities. Sharing defaults to off. The archive migration adds bounded DENM replay suppression metadata and preserves original frames.
+- Updated the architecture diagram, map screenshots and isolated lab checks.
+
 ## 0.1.0
 
 - Initial ITS-G5 Explorer custom integration and sidebar.

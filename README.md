@@ -13,11 +13,24 @@ ITS-G5 Explorer is a standalone Home Assistant integration designed for the V2X2
 1. Vehicles and roadside units broadcast ITS-G5 messages over 5.9 GHz IEEE 802.11p. An ESP32-C5 running compatible receiver firmware captures nearby frames.
 2. The ESP32-C5 sends the captured frames over USB to an Android phone in USB-OTG host mode. V2X2MAP forwards the frame bytes for the message types you enable.
 3. An MQTT broker delivers those packets to Home Assistant. The phone can reach a broker on its local network or use a VPN to reach a private broker remotely.
-4. ITS-G5 Explorer subscribes through Home Assistant’s MQTT integration. It preserves the original bytes in SQLite, decodes supported messages locally, and displays the results in the map and packet inspector.
+4. ITS-G5 Explorer subscribes through Home Assistant’s MQTT integration and saves the original frame bytes to SQLite before decoding supported messages locally. Explorer reads that archive for its map, message history and packet inspector. Optional Home Assistant Map locations use the same decoded records and archive.
 
 ## Architecture diagram
 
-![ITS-G5 broadcasts go to an ESP32-C5, then over USB-OTG to V2X2MAP on Android. The phone publishes packets to an MQTT broker, optionally over a VPN. Home Assistant decodes them for the SQLite archive and interactive map.](docs/images/architecture.svg)
+![ESP32-C5 sends ITS-G5 frames to V2X2MAP over USB. MQTT delivers them to Home Assistant for local archiving and decoding. Administrators inspect packets in Explorer and can share selected locations on the Home Assistant Map.](docs/images/architecture.svg)
+
+[Open the full-size architecture diagram](docs/images/architecture.svg)
+
+## Which map should I use?
+
+| | ITS-G5 Explorer | Home Assistant Map |
+| --- | --- | --- |
+| Use it to | Investigate observations on a Leaflet map, including repeated receptions and historical periods | See selected current ITS-G5 locations alongside other Home Assistant locations |
+| Locations | Reported station and event positions, intersection reference points and positions attributable to earlier geometry | Shared roadside units, intersections and active reported hazards, with mobile stations as a separate opt-in |
+| Packet access | Home Assistant administrators can inspect and export original packets, including packets without coordinates | Home Assistant shows entity details to users with access. Use Explorer for packet inspection. |
+| Availability | Included with the Explorer sidebar. Historical observations remain available for the configured archive retention period. | Sharing starts off. Markers disappear as their location records expire or sharing is turned off. |
+
+You can use Explorer and the receiver sensors with location sharing off.
 
 ## Prerequisites
 
@@ -67,29 +80,58 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 
 ## Screenshots
 
-**Desktop map and live packet list**
+**Explorer map and packet drawer**
 
-![ITS-G5 Explorer showing packet markers over Prague streets and bridges, with grouped messages below](docs/screenshots/desktop-map.png)
+![ITS-G5 Explorer showing synthetic packet markers over streets in Prague, with filters above and the packet drawer below](docs/screenshots/desktop-map.png)
 
-Synthetic packets shown on a map of Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+**Native Home Assistant Map**
 
-**Mobile packet inspector**
+![Home Assistant Map with selected synthetic roadside unit, intersection and roadworks locations](docs/screenshots/native-map.png)
 
+**Explorer on a phone**
+
+<img src="docs/screenshots/mobile-map.png" alt="Explorer map in the Home Assistant dark theme with local markers and a compact packet drawer" width="360" />
 <img src="docs/screenshots/mobile-packet.png" alt="Mobile packet inspector showing an unverified signed CAM message, its coordinates, download options and protocol fields" width="360" />
+
+The screenshots show synthetic traffic in Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 ## Use
 
-The sidebar opens on the **Map**. In **Messages**, filter history by receiver, station or message type and expand grouped results. Use **Stations** for observed identifiers and **Settings** for receiver names, storage and notification rules. Archive access and settings require a Home Assistant administrator.
+The sidebar opens on **Map**. Set the period in the top toolbar and open **Filters** to narrow results by receiver, station, message type and other packet fields. **Latest positions** shows the newest attributable position for each object within the selected period. **Cluster observations** groups actual matching receptions by proximity, including repeats. Zoom in or filter if the map reaches its 500-position response limit. Use **Fit points** to frame the matching locations across the full selected area and time.
 
-Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. The message list also includes packets without attributable coordinates. Signed packets are labeled **Signed · unverified**.
+- A dot or arrow marks a station position. The arrow shows the reported heading when available. Live mobile reports fade after 30 seconds and leave the latest map after five minutes by default. Historical periods and observation queries keep their selected time ranges.
+- An antenna marks a reported roadside unit, a signal symbol marks an intersection reference point, and a triangle marks a reported DENM event. A hollow diamond marks a position inferred from earlier MAPEM geometry.
+- Select a marker for its receiver, last-seen time, coordinates and verification status. Select a cluster to zoom in or choose from its reports. **Related messages** opens matching station, intersection or DENM action history.
 
-Explorer shows OpenStreetMap streets by default using the same tile service as Home Assistant’s Map dashboard. Home Assistant fetches the raster tiles through its built-in proxy, so there’s no provider account or API key to configure. [Home Assistant Map tiles](https://www.home-assistant.io/integrations/map_tiles/)
+For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hollow intersection marker, inspect the signal timing packet, and open **Source MAPEM** to see the retained geometry used for that position. Use **Messages** to browse the same time range without the map, **Stations** for observed identifiers, and **Settings** for receiver names, storage and notification rules. Archive access and settings require a Home Assistant administrator.
 
-The map opens near your device if the browser has already granted location access. Otherwise, it starts at your configured Home Assistant location or at Prague if those coordinates are unavailable. Use **My location** to request browser access or recenter, and **Fit points** to show the packet positions matching your filters. Explorer uses browser location to center the view and does not record it in the packet archive. [Home Assistant location settings](https://www.home-assistant.io/docs/configuration/basic/)
+Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
-In **Settings → Map tiles**, choose **Coordinate grid** to turn off tile requests or **Custom tiles** to use an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` with the provider’s required attribution. Your browser contacts a custom tile provider directly.
+If packets appear in the drawer but the map area is empty, use **Fit points** to find positions outside the viewport. If the packets have no usable coordinates, you can still inspect them in the drawer.
+
+Drag to pan and use the mouse wheel, pinch, double-click or zoom buttons to zoom. With the map focused, use the arrow keys to pan and the plus and minus keys to zoom. **Expand map** opens a larger view, including on phones. Escape or Back closes the foremost overlay. Use **Legend** to look up marker symbols.
+
+Explorer uses a previously saved manual view for this Home Assistant instance and user. On a first visit it can center near your device if the browser has already granted location access. Otherwise, it starts at your configured Home Assistant location, with Prague as the fallback. Use **My location** to request browser access or recenter and **Reset map view** to clear the saved view. Device coordinates are used to center the map and are excluded from the packet archive. [Home Assistant location settings](https://www.home-assistant.io/docs/configuration/basic/)
+
+Explorer fetches default OpenStreetMap raster tiles through Home Assistant’s authenticated proxy. In **Settings → Map tiles**, choose **Coordinate grid** to turn off tile requests or **Custom tiles** to use an HTTPS XYZ URL containing `{z}`, `{x}` and `{y}` with the provider’s attribution. Your browser contacts the custom tile provider directly. If tiles fail, you can retry while continuing to use the markers, coordinates and packet list. Home Assistant styles its own Map separately. [Home Assistant Map tiles](https://www.home-assistant.io/integrations/map_tiles/)
 
 Manual Send invokes an existing authorized Home Assistant notification target. Automatic rules are off initially and use both rule and destination cooldowns. Automatic alerts apply to recent live packets after their first decode attempt. Lab traffic under `lab/` is excluded. Sending reports whether Home Assistant completed the call. The packet preview excludes payload and position. Only explicitly configured existing Companion actions are offered alongside available notify entities and the local persistent notification destination.
+
+## Show locations on Home Assistant Map
+
+1. As an administrator, open **ITS-G5 Explorer → Settings → Home Assistant Map**.
+2. Select **Share locations with Home Assistant**, choose the types to share, and save. Sharing defaults to off for new and existing setups. Roadside units, intersections and currently reported hazards are preselected. Mobile stations are off initially and require a separate confirmation.
+3. Open the Home Assistant **Map** dashboard. With **Show all** enabled, eligible entities appear when the dashboard loads. For a dashboard dedicated to ITS-G5, configure a Map card to use this source. [Home Assistant Map card](https://www.home-assistant.io/dashboards/map/)
+
+```yaml
+type: map
+geo_location_sources:
+  - its_g5
+```
+
+By default, the integration shares up to 100 current markers. Infrastructure expires 30 days after its last eligible reception or when the supporting archive records are gone. Mobile markers expire after five minutes by default. An active reported hazard expires according to the DENM validity period and is removed when a newer cancellation or negation supersedes it. Shared positions are unverified and intended for visual context.
+
+Native markers open Home Assistant entity details. Use Explorer for the original packet, history or export. Users who can access the shared entities can see their locations. Recorder and backups may retain earlier positions. To remove the active markers, turn off **Share locations with Home Assistant** and save. The private archive remains available to administrators.
 
 ## Storage and backup
 
