@@ -7,6 +7,7 @@ are placeholders generated for encoding and must never be treated as valid.
 from __future__ import annotations
 
 from struct import pack
+from time import time_ns
 
 from pycrate_asn1dir import ITS_CAM_2, ITS_DENM_3, ITS_IEEE1609_2, ITS_IS
 
@@ -18,9 +19,9 @@ LONGITUDE = 144567890
 STATION = 3_014_000_123
 
 
-def _position():
+def _position(latitude=LATITUDE, longitude=LONGITUDE):
     return {
-        "latitude": LATITUDE, "longitude": LONGITUDE,
+        "latitude": latitude, "longitude": longitude,
         "positionConfidenceEllipse": {
             "semiMajorConfidence": 15, "semiMinorConfidence": 13, "semiMajorOrientation": 800,
         },
@@ -32,37 +33,43 @@ def _header(message_id, station=STATION):
     return {"protocolVersion": 2, "messageID": message_id, "stationID": station}
 
 
-def _cam():
+def _cam(station=STATION, station_type=6, position=None):
+    vehicle = ("basicVehicleContainerHighFrequency", {
+        "heading": {"headingValue": 810, "headingConfidence": 10},
+        "speed": {"speedValue": 650, "speedConfidence": 3},
+        "driveDirection": "forward", "vehicleWidth": 25,
+        "vehicleLength": {"vehicleLengthValue": 112, "vehicleLengthConfidenceIndication": "noTrailerPresent"},
+        "longitudinalAcceleration": {"longitudinalAccelerationValue": 3, "longitudinalAccelerationConfidence": 5},
+        "curvature": {"curvatureValue": 0, "curvatureConfidence": "unavailable"},
+        "curvatureCalculationMode": "yawRateUsed",
+        "yawRate": {"yawRateValue": 0, "yawRateConfidence": "degSec-000-10"},
+    })
     return ITS_CAM_2.CAM_PDU_Descriptions.CAM.to_uper({
-        "header": _header(2),
+        "header": _header(2, station),
         "cam": {
             "generationDeltaTime": 1024,
             "camParameters": {
-                "basicContainer": {"stationType": 6, "referencePosition": _position()},
-                "highFrequencyContainer": ("basicVehicleContainerHighFrequency", {
-                    "heading": {"headingValue": 810, "headingConfidence": 10},
-                    "speed": {"speedValue": 650, "speedConfidence": 3},
-                    "driveDirection": "forward", "vehicleWidth": 25,
-                    "vehicleLength": {"vehicleLengthValue": 112, "vehicleLengthConfidenceIndication": "noTrailerPresent"},
-                    "longitudinalAcceleration": {"longitudinalAccelerationValue": 3, "longitudinalAccelerationConfidence": 5},
-                    "curvature": {"curvatureValue": 0, "curvatureConfidence": "unavailable"},
-                    "curvatureCalculationMode": "yawRateUsed",
-                    "yawRate": {"yawRateValue": 0, "yawRateConfidence": "degSec-000-10"},
-                }),
+                "basicContainer": {"stationType": station_type, "referencePosition": position or _position()},
+                "highFrequencyContainer": ("rsuContainerHighFrequency", {}) if station_type == 15 else vehicle,
             },
         },
     })
 
 
-def _denm():
+def _denm(detection=700000000000, reference=700000004000, position=None, *, termination=None, duration=120):
+    management = {
+        "actionID": {"originatingStationID": STATION + 1, "sequenceNumber": 77},
+        "detectionTime": detection, "referenceTime": reference,
+        "eventPosition": position or _position(), "stationType": 15,
+    }
+    if duration is not None:
+        management["validityDuration"] = duration
+    if termination is not None:
+        management["termination"] = termination
     return ITS_DENM_3.DENM_PDU_Descriptions.DENM.to_uper({
         "header": _header(1, STATION + 1),
         "denm": {
-            "management": {
-                "actionID": {"originatingStationID": STATION + 1, "sequenceNumber": 77},
-                "detectionTime": 700000000000, "referenceTime": 700000004000,
-                "eventPosition": _position(), "validityDuration": 120, "stationType": 15,
-            },
+            "management": management,
             "situation": {"informationQuality": 4, "eventType": {"causeCode": 3, "subCauseCode": 1}},
         },
     })
@@ -83,16 +90,23 @@ def _lane(number, inbound, north):
     return lane
 
 
-def _mapem():
+def _mapem(multiple=False):
+    intersections = [{
+        "name": "Synthetic Junction", "id": INTERSECTION, "revision": 4,
+        "refPoint": {"lat": LATITUDE, "long": LONGITUDE},
+        "laneSet": [_lane(1, True, 400), _lane(2, False, -400)],
+    }]
+    if multiple:
+        intersections.append({
+            "name": "Synthetic Junction East", "id": {**INTERSECTION, "id": 2502}, "revision": 4,
+            "refPoint": {"lat": LATITUDE + 44_000, "long": LONGITUDE + 112_000},
+            "laneSet": [_lane(1, True, 400), _lane(2, False, -400)],
+        })
     return ITS_IS.MAPEM_PDU_Descriptions.MAPEM.to_uper({
         "header": _header(5, 12310),
         "map": {
             "msgIssueRevision": 4,
-            "intersections": [{
-                "name": "Synthetic Junction", "id": INTERSECTION, "revision": 4,
-                "refPoint": {"lat": LATITUDE, "long": LONGITUDE},
-                "laneSet": [_lane(1, True, 400), _lane(2, False, -400)],
-            }],
+            "intersections": intersections,
         },
     })
 
@@ -199,4 +213,31 @@ def fixtures():
         ("rear", "duplicate", signed_digest),
         ("front", "malformed", b"\x00\xff\x00bad"),
         ("rear", "unknown", frame(65535, b"\x00\xff\x00")),
+    ]
+
+
+def native_fixtures(now_us=None):
+    """Return additional synthetic reports for a disposable native map test."""
+    now_us = time_ns() // 1000 if now_us is None else now_us
+    # This fixture describes contemporary events, after the 2017 leap second.
+    its_now = now_us // 1000 - 1_072_915_200_000 + 5_000
+    detection = its_now - 15_000
+    north, south = "fixture-north", "fixture-south"
+    rsu = frame(2001, _cam(12310, 15, _position(LATITUDE - 45_000, LONGITUDE - 65_000)))
+    hazard = _position(LATITUDE - 60_000, LONGITUDE + 82_000)
+    unavailable = _position(900_000_001)
+    return [
+        (north, "rsu", rsu),
+        (south, "rsu-repeat", rsu),
+        (north, "mapem", frame(2003, _mapem(multiple=True))),
+        (north, "spatem", frame(2004, _spatem())),
+        (north, "hazard", frame(2002, _denm(detection, detection, hazard, duration=None))),
+        (south, "hazard-update", frame(2002, _denm(
+            detection, its_now - 10_000, _position(LATITUDE - 65_000, LONGITUDE + 87_000), duration=None,
+        ))),
+        (south, "hazard-end", frame(2002, _denm(detection, its_now - 5_000, unavailable, termination="isCancellation"))),
+        (north, "mobile", frame(2001, _cam(position=_position(LATITUDE + 20_000, LONGITUDE - 21_000)))),
+        (south, "mobile-update", frame(2001, _cam(position=_position(LATITUDE + 22_000, LONGITUDE - 20_000)))),
+        (south, "mobile-other", frame(2001, _cam(STATION + 2, position=_position(LATITUDE + 34_000, LONGITUDE - 10_000)))),
+        (north, "positionless", frame(2001, _cam(position=unavailable))),
     ]
