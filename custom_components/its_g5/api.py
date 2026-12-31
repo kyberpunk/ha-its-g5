@@ -31,6 +31,8 @@ _FILTER = {
     probatio.Optional("search"): probatio.All(str, probatio.Length(max=200)),
     probatio.Optional("intersection_id"): probatio.All(int, probatio.Range(min=0, max=65535)),
     probatio.Optional("region"): probatio.All(int, probatio.Range(min=0, max=65535)),
+    probatio.Optional("denm_origin"): probatio.All(int, probatio.Range(min=0, max=0xFFFFFFFF)),
+    probatio.Optional("denm_sequence"): probatio.All(int, probatio.Range(min=0, max=65535)),
 }
 _ID = probatio.All(probatio.Any(int, probatio.Match(r"^[0-9]{1,19}$")), probatio.Coerce(int), probatio.Range(min=1, max=MAX_PACKET_ID))
 _TIME = probatio.All(int, probatio.Range(min=0, max=MAX_TIMESTAMP_US))
@@ -119,7 +121,14 @@ async def _map(runtime, connection, msg):
     filters = msg["filters"]
     if "start_us" in filters and "end_us" in filters:
         _interval(filters)
-    return await runtime.db("map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"))
+    mobile_since = None
+    if msg["live"] and msg["mode"] == "latest":
+        at_us = filters.get("end_us", time.time_ns() // 1000)
+        mobile_since = at_us - 5 * 60_000_000
+    return await runtime.db(
+        "map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"),
+        msg["extent_only"], mobile_since,
+    )
 
 
 async def _inspected_row(runtime, row):
@@ -276,6 +285,8 @@ def register(hass):
             probatio.Optional("filters", default={}): _FILTER,
             probatio.Optional("limit", default=300): probatio.All(int, probatio.Range(min=1, max=PAGE_LIMIT)),
             probatio.Optional("mode", default="latest"): probatio.In({"latest", "observations"}),
+            probatio.Optional("extent_only", default=False): bool,
+            probatio.Optional("live", default=False): bool,
             probatio.Optional("bounds"): probatio.ExactSequence((
                 probatio.All(probatio.Coerce(float), probatio.Range(min=-180, max=180)),
                 probatio.All(probatio.Coerce(float), probatio.Range(min=-90, max=90)),

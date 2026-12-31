@@ -137,7 +137,7 @@ _MAP_OBSERVATIONS = """
     direct AS (
         SELECT l.packet_id, p.received_us, p.receiver, p.station_id, p.message_type,
             l.ordinal, l.role, l.latitude, l.longitude, l.region, l.intersection_id, l.revision,
-            0 AS derived, NULL AS source_packet_id
+            0 AS derived, NULL AS source_packet_id, p.station_type, p.security
         FROM filtered p JOIN locations l ON l.packet_id = p.id
     ), map_origins AS (
         SELECT DISTINCT m.receiver, m.station_id, l.region, l.intersection_id
@@ -189,28 +189,66 @@ _MAP_OBSERVATIONS = """
     ), observations AS (
         SELECT * FROM direct
         UNION ALL
-        SELECT packet_id, received_us, receiver, station_id, message_type, ordinal, 'intersection',
-            latitude, longitude, region, intersection_id, revision, 1, source_packet_id
-        FROM compatible_sources WHERE source_rank = 1 AND min_latitude = max_latitude
+        SELECT r.packet_id, r.received_us, r.receiver, r.station_id, r.message_type, r.ordinal, 'intersection',
+            latitude, longitude, r.region, r.intersection_id, r.revision, 1, source_packet_id, p.station_type, p.security
+        FROM compatible_sources r JOIN filtered p ON p.id = r.packet_id
+        WHERE source_rank = 1 AND min_latitude = max_latitude
             AND min_longitude = max_longitude AND NOT has_repeated_intersection
+    ), denm AS (
+        SELECT p.id, p.receiver, p.received_us,
+            json_extract(r.fields, '$.originating_station_id') AS denm_origin,
+            json_extract(r.fields, '$.sequence_number') AS denm_sequence,
+            json_extract(r.fields, '$.reference_time') AS reference_time,
+            json_extract(r.fields, '$.termination') AS termination
+        FROM filtered p JOIN packet_references r ON r.packet_id = p.id AND r.kind = 'denm_action'
+        WHERE p.message_type = 'DENM'
+    ), identified AS (
+        SELECT o.*, denm_origin, denm_sequence
+        FROM observations o LEFT JOIN denm d ON d.id = o.packet_id AND o.role = 'event'
     )
 """
 
 _MAP_LATEST = """
-    , ranked AS (
+    , event_states AS (
         SELECT *, row_number() OVER (
-            PARTITION BY receiver, role,
-                CASE WHEN role = 'station' THEN station_id END,
-                CASE WHEN role = 'intersection' THEN message_type END,
-                CASE WHEN role = 'intersection' THEN region END,
-                CASE WHEN role = 'intersection' THEN intersection_id END,
-                CASE WHEN (role != 'station' OR station_id IS NULL)
-                          AND (role != 'intersection' OR intersection_id IS NULL) THEN packet_id END,
-                CASE WHEN (role != 'station' OR station_id IS NULL)
-                          AND (role != 'intersection' OR intersection_id IS NULL) THEN ordinal END
+            PARTITION BY denm_origin, denm_sequence
+            ORDER BY reference_time DESC, termination IS NOT NULL DESC, received_us DESC, id DESC
+        ) AS event_rank
+        FROM denm WHERE denm_origin IS NOT NULL AND denm_sequence IS NOT NULL
+    ), keyed AS (
+        SELECT o.*, CASE
+            WHEN role = 'station' AND station_id IS NOT NULL
+                THEN json_array(o.receiver, role, station_id)
+            WHEN role = 'intersection' AND intersection_id IS NOT NULL
+                THEN json_array(o.receiver, role, message_type, station_id, region, intersection_id)
+            WHEN role = 'event' AND o.denm_origin IS NOT NULL AND o.denm_sequence IS NOT NULL
+                THEN json_array(role, o.denm_origin, o.denm_sequence)
+            ELSE json_array(o.receiver, role, packet_id, ordinal)
+        END AS marker_key
+        FROM identified o LEFT JOIN event_states d ON d.id = o.packet_id
+        WHERE d.id IS NULL OR (event_rank = 1 AND termination IS NULL)
+    ), ranked AS (
+        SELECT *, row_number() OVER (
+            PARTITION BY marker_key
             ORDER BY received_us DESC, packet_id DESC, ordinal
-        ) AS rank FROM observations
+        ) AS rank FROM keyed
     )
+"""
+
+_MAP_EXTENT = """
+    , longitudes AS (
+        SELECT DISTINCT CASE longitude WHEN 180 THEN -180 ELSE longitude END AS lon FROM eligible
+    ), neighbors AS (
+        SELECT lon, lead(lon) OVER (ORDER BY lon) AS next_lon, min(lon) OVER () AS first_lon FROM longitudes
+    ), gaps AS (
+        SELECT lon AS east, coalesce(next_lon, first_lon) AS west,
+            coalesce(next_lon, first_lon + 360) - lon AS gap
+        FROM neighbors
+    ), latitude_extent AS (
+        SELECT min(latitude) AS south, max(latitude) AS north, count(*) AS total FROM eligible
+    )
+    SELECT south, gaps.west, north, gaps.east, total
+    FROM latitude_extent LEFT JOIN gaps ON 1 ORDER BY gap DESC, west LIMIT 1
 """
 
 
@@ -258,6 +296,18 @@ def _where(filters):
         )
         args.extend(lookup.values())
         args.extend(lookup.values())
+    denm_origin, denm_sequence = filters.get("denm_origin"), filters.get("denm_sequence")
+    if denm_origin is not None or denm_sequence is not None:
+        if denm_origin is None or denm_sequence is None:
+            raise ValueError("Both parts of a DENM action identifier are required.")
+        clauses.append("""
+            p.message_type = 'DENM' AND EXISTS (
+                SELECT 1 FROM packet_references d WHERE d.packet_id = p.id AND d.kind = 'denm_action'
+                AND json_extract(d.fields, '$.originating_station_id') = ?
+                AND json_extract(d.fields, '$.sequence_number') = ?
+            )
+        """)
+        args.extend((denm_origin, denm_sequence))
     if text := filters.get("search", "").strip():
         text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         columns = ("receiver", "topic", "summary", "message_type", "station_id", "id")
@@ -463,7 +513,7 @@ class Archive:
             row["position"] = json.loads(row["position"]) if row["position"] else None
         return _page(rows, limit)
 
-    def map_points(self, filters, limit=500, mode="latest", bounds=None):
+    def map_points(self, filters, limit=500, mode="latest", bounds=None, extent_only=False, mobile_since=None):
         """Return recent direct and unambiguous historically derived observations."""
         if mode not in ("latest", "observations"):
             raise ValueError("Choose a known map mode.")
@@ -475,31 +525,61 @@ class Archive:
             if filters.get(key) is not None:
                 conditions.append(f"{key} = ?")
                 args.append(filters[key])
+        if latest and mobile_since is not None:
+            conditions.append(
+                "(received_us >= ? OR (message_type = 'CAM' AND station_type BETWEEN 1 AND 11) IS NOT TRUE)"
+            )
+            args.append(mobile_since)
+        condition = " AND ".join(conditions) or "1"
+        common = f"""
+            WITH filtered AS (
+                SELECT p.id, p.received_us, p.receiver, p.station_id, p.message_type, p.station_type, p.security
+                FROM packets p WHERE {where}
+            ), {_MAP_OBSERVATIONS} {_MAP_LATEST if latest else ''}
+            , eligible AS (SELECT * FROM {'ranked' if latest else 'identified'} WHERE {condition})
+        """
+        if extent_only:
+            extent = dict(self._db.execute(common + _MAP_EXTENT, args).fetchone())
+            total = extent.pop("total")
+            return {"items": [], "extent": extent if total else None, "total": total,
+                    "has_locations": total > 0, "truncated": False}
+
+        viewport = "1"
         if bounds is not None:
             if isinstance(bounds, dict):
                 bounds = [bounds[key] for key in ("west", "south", "east", "north")]
             west, south, east, north = bounds
             if not all(map(math.isfinite, bounds)) or south > north:
                 raise ValueError("Choose valid map bounds.")
-            conditions.append("latitude BETWEEN ? AND ?")
-            args.extend((south, north))
             # A viewport that crosses the antimeridian includes both sides.
-            conditions.append("longitude BETWEEN ? AND ?" if west <= east else "(longitude >= ? OR longitude <= ?)")
-            args.extend((west, east))
-        condition = " AND ".join(conditions) or "1"
-        rows = self._rows(f"""
-            WITH filtered AS (
-                SELECT p.id, p.received_us, p.receiver, p.station_id, p.message_type FROM packets p WHERE {where}
-            ), {_MAP_OBSERVATIONS} {_MAP_LATEST if latest else ''}
-            SELECT packet_id, received_us, receiver, station_id, message_type, role, latitude, longitude,
-                region, intersection_id, revision, derived, source_packet_id
-            FROM {'ranked' if latest else 'observations'} WHERE {condition}
-            ORDER BY received_us DESC, packet_id DESC, ordinal LIMIT ?
-            """, (*args, limit + 1),
-        )
+            longitude = "longitude BETWEEN ? AND ?" if west <= east else "(longitude >= ? OR longitude <= ?)"
+            viewport = f"latitude BETWEEN ? AND ? AND {longitude}"
+            args.extend((south, north, west, east))
+        marker_key = "marker_key" if latest else "json_array(packet_id, ordinal)"
+        rows = self._rows(common + f"""
+            , visible AS (SELECT * FROM eligible WHERE {viewport}), page AS (
+                SELECT * FROM visible ORDER BY received_us DESC, packet_id DESC, ordinal LIMIT ?
+            ), counts AS (
+                SELECT (SELECT count(*) FROM visible) AS total, EXISTS (SELECT 1 FROM eligible) AS has_locations,
+                    EXISTS (SELECT 1 FROM observations) AS has_positions
+            )
+            SELECT total, has_locations, has_positions, packet_id, received_us, receiver, station_id, station_type, message_type,
+                security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id,
+                denm_origin, denm_sequence, CASE WHEN packet_id IS NOT NULL THEN {marker_key} END AS marker_key,
+                (SELECT json_extract(r.fields, '$.degrees') FROM packet_references r
+                 WHERE r.packet_id = page.packet_id AND r.kind = 'cam_heading' LIMIT 1) AS heading
+            FROM counts LEFT JOIN page ON 1
+            ORDER BY received_us DESC, packet_id DESC, ordinal
+            """, (*args, limit))
+        total, has_locations = rows[0]["total"], bool(rows[0]["has_locations"])
+        has_positions = bool(rows[0]["has_positions"])
+        if rows[0]["packet_id"] is None:
+            rows = []
         for row in rows:
+            del row["total"], row["has_locations"], row["has_positions"]
             row["derived"] = bool(row["derived"])
-        return {"items": rows[:limit], "truncated": len(rows) > limit}
+        return {"items": rows, "truncated": total > limit, "total": total,
+                "has_locations": has_locations, "has_positions": has_positions}
 
     def _rows(self, statement, params=()):
         return [dict(row) for row in self._db.execute(statement, params)]

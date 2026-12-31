@@ -4,8 +4,9 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from custom_components.its_g5.archive import Archive
+from custom_components.its_g5.archive import Archive, _MIGRATIONS
 
 
 class TestArchive(unittest.TestCase):
@@ -22,10 +23,11 @@ class TestArchive(unittest.TestCase):
     def record(self, received_us, receiver="north", payload=b"\x00\xff\x00frame"):
         return {"received_us": received_us, "receiver": receiver, "topic": f"lab/its/{receiver}/packet", "payload": payload}
 
-    def sample(self, time, *, receiver="north", station=123, message="CAM", locations=(), references=()):
+    def sample(self, time, *, receiver="north", station=123, station_type=None, message="CAM", locations=(), references=()):
         packet_id, = self.archive.insert_many((self.record(time, receiver),))
         self.archive.save_decode(packet_id, {
             "state": "complete", "version": "test", "message_type": message, "station_id": station,
+            "station_type": station_type,
             "security": "unsigned", "summary": f"{message} sample", "locations": locations, "references": references,
         })
         return packet_id
@@ -137,6 +139,64 @@ class TestArchive(unittest.TestCase):
         self.assertTrue(self.archive.map_points({}, limit=1, mode="observations")["truncated"])
         self.assertEqual([point["packet_id"] for point in self.archive.map_points({})["items"]], [event, late])
 
+    def test_map_extent_includes_matches_beyond_cap_and_wraps_at_antimeridian(self):
+        farthest = self.sample(1, locations=[{"role": "station", "latitude": 51, "longitude": -175}])
+        for time in range(2, 503):
+            self.sample(time, locations=[{"role": "station", "latitude": 50, "longitude": 175}])
+        rows = self.archive.map_points({}, mode="observations")
+        self.assertEqual((len(rows["items"]), rows["total"], rows["truncated"]), (500, 502, True))
+        self.assertNotIn(farthest, [point["packet_id"] for point in rows["items"]])
+        result = self.archive.map_points({}, mode="observations", extent_only=True)
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["extent"], {"south": 50, "west": 175, "north": 51, "east": -175})
+        self.assertEqual(result["total"], 502)
+        one = self.archive.map_points({"end_us": 2}, extent_only=True)
+        self.assertEqual(one["extent"], {"south": 51, "west": -175, "north": 51, "east": -175})
+        elsewhere = self.archive.map_points({}, bounds=[12, 49, 16, 51])
+        self.assertEqual(elsewhere["items"], [])
+        self.assertTrue(elsewhere["has_locations"])
+        self.assertFalse(self.archive.map_points({"end_us": 1})["has_locations"])
+
+    def test_map_groups_action_without_losing_receptions_or_resurrecting_old_update(self):
+        position = [{"role": "event", "latitude": 50, "longitude": 14}]
+
+        def action(time, reference, *, sequence=42, receiver="north", terminated=False, located=True):
+            return self.sample(time, receiver=receiver, message="DENM", locations=position if located else [],
+                               references=[{"kind": "denm_action", "originating_station_id": 321,
+                                            "sequence_number": sequence, "reference_time": reference,
+                                            "termination": "isCancellation" if terminated else None}])
+
+        initial = action(10, 123)
+        updated = action(12, 124)
+        other = action(13, 125, sequence=43)
+        south = action(14, 124, receiver="south")
+        older = self.archive.map_points({"end_us": 12})["items"][0]
+        current = self.archive.map_points({})["items"]
+        self.assertEqual([point["packet_id"] for point in current], [south, other])
+        self.assertEqual(older["marker_key"], current[0]["marker_key"])
+        self.assertEqual((current[0]["denm_origin"], current[0]["denm_sequence"]), (321, 42))
+        selected = self.archive.map_points({"receiver": "north"})["items"]
+        self.assertEqual([point["packet_id"] for point in selected], [other, updated])
+        action(15, 126, terminated=True, located=False)
+        replay = action(16, 124)
+        self.assertEqual([point["packet_id"] for point in self.archive.map_points({})["items"]], [other])
+        self.assertEqual([point["packet_id"] for point in self.archive.map_points({}, mode="observations")["items"]],
+                         [replay, south, other, updated, initial])
+        history = self.archive.query({"denm_origin": 321, "denm_sequence": 42})["items"]
+        self.assertEqual(len(history), 5)
+        self.assertNotIn(other, [item["id"] for item in history])
+
+    def test_live_mobile_age_does_not_prune_historical_observations(self):
+        position = [{"role": "station", "latitude": 50, "longitude": 14}]
+        mobile = self.sample(10, station_type=5, locations=position,
+                             references=[{"kind": "cam_heading", "degrees": 81}])
+        rsu = self.sample(11, station=456, station_type=15, locations=position)
+        self.assertEqual([point["packet_id"] for point in self.archive.map_points({}, mobile_since=20)["items"]], [rsu])
+        points = self.archive.map_points({}, mode="observations", mobile_since=20)["items"]
+        self.assertEqual([point["packet_id"] for point in points], [rsu, mobile])
+        self.assertEqual(points[-1]["heading"], 81)
+        self.assertEqual(len(self.archive.map_points({})["items"]), 2)
+
     def test_large_ids_delete_cascade_backup_and_nonreuse(self):
         initial = self.sample(1)
         with sqlite3.connect(self.path) as connection:
@@ -183,12 +243,11 @@ class TestArchive(unittest.TestCase):
             Archive(self.path)
 
     def test_map_index_migration_preserves_existing_packets(self):
-        packet_id = self.sample(10)
-        self.archive.close()
-        with sqlite3.connect(self.path) as connection:
-            connection.execute("DROP INDEX packets_map_sources")
-            connection.execute("DROP INDEX locations_packet_intersection")
-            connection.execute("PRAGMA user_version = 1")
+        self.path = Path(self.directory.name) / "legacy.sqlite3"
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:1]):
+            self.open_archive()
+            packet_id = self.sample(10)
+            self.archive.close()
         self.open_archive()
         self.assertEqual(self.archive.detail(packet_id)["payload"], self.record(10)["payload"])
         self.assertEqual(self.archive.map_points({})["items"], [])

@@ -369,16 +369,28 @@ def _extract_metadata(kind, decoded, result):
     references = result["references"]
     position = None
     if kind == "CAM":
-        basic = decoded["cam"]["camParameters"]["basicContainer"]
+        parameters = decoded["cam"]["camParameters"]
+        basic = parameters["basicContainer"]
         result["station_type"] = basic["stationType"]
         position = _position(basic["referencePosition"], "latitude", "longitude", "station")
+        choice, high_frequency = parameters["highFrequencyContainer"]
+        if choice == "basicVehicleContainerHighFrequency":
+            heading = high_frequency["heading"]["headingValue"]
+            if 0 <= heading <= 3600:
+                references.append({"kind": "cam_heading", "degrees": heading / 10})
     elif kind == "DENM":
         management = decoded["denm"]["management"]
         result["station_type"] = management["stationType"]
         position = _position(management["eventPosition"], "latitude", "longitude", "event")
         action = management["actionID"]
-        references.append({"kind": "denm_action", "originating_station_id": action["originatingStationID"],
-                           "sequence_number": action["sequenceNumber"]})
+        cause = decoded["denm"].get("situation", {}).get("eventType", {})
+        references.append({
+            "kind": "denm_action", "originating_station_id": action["originatingStationID"],
+            "sequence_number": action["sequenceNumber"], "detection_time": management["detectionTime"],
+            "reference_time": management["referenceTime"], "validity_duration": management.get("validityDuration", 600),
+            "termination": management.get("termination"), "cause_code": cause.get("causeCode"),
+            "subcause_code": cause.get("subCauseCode"),
+        })
     elif kind == "MAPEM":
         for geometry in decoded["map"].get("intersections", []):
             reference = _intersection(geometry, revision=geometry["revision"])

@@ -59,9 +59,14 @@ def test_map_event_and_requestor_provenance(samples):
     assert cam["station_id"] == STATION
     assert cam["station_type"] == 6
     assert cam["locations"] == [{"role": "station", "latitude": 50.1234567, "longitude": 14.456789}]
+    assert cam["references"] == [{"kind": "cam_heading", "degrees": 81.0}]
     denm = decode(samples["denm"])
     assert denm["locations"][0]["role"] == "event"
-    assert denm["references"] == [{"kind": "denm_action", "originating_station_id": STATION + 1, "sequence_number": 77}]
+    assert denm["references"] == [{
+        "kind": "denm_action", "originating_station_id": STATION + 1, "sequence_number": 77,
+        "detection_time": 700000000000, "reference_time": 700000004000, "validity_duration": 120,
+        "termination": None, "cause_code": 3, "subcause_code": 1,
+    }]
     mapem = decode(samples["mapem"])
     assert mapem["locations"][0] == {"role": "intersection", "region": 3, "intersection_id": 2501,
                                      "revision": 4, "latitude": 50.1234567, "longitude": 14.456789}
