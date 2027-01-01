@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show readable DENM event and CAM motion summaries in message rows, map reports and the packet inspector.
+- Add optional CAM trails for Latest positions and Cluster observations, covering up to 30 seconds of sampled positions per visible sender.
+- Refresh older CAM metadata in the background while preserving archived captures and packet IDs.
+
 - Open signal timelines from SPATEM map reports, show reported phases in the packet inspector, and refresh the panel module URL when the bundle changes.
 - Add a grouped SPATEM timeline with recorded phases by intersection and signal group.
 - Decode bounded ITS-G5 frames with the eight- and twelve-byte trailers observed in V2X2MAP captures. Explorer flags the unidentified bytes and retries archived packets that previously failed the trailer check.

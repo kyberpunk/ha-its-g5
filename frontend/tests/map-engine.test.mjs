@@ -242,3 +242,37 @@ test('a late device position cannot undo a drag and reset does not request permi
     await page.close();
   });
 });
+
+test('CAM trails wrap beside their marker without changing fit or intercepting clicks', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    await page.goto(url);
+    await region(page).waitFor();
+    await page.evaluate(() => {
+      engine.fitExtent([179.998, 0, -179.998, 0]);
+    });
+    const before = await view(page);
+    const point = { ...observations[0], latitude: 0, longitude: -179.999 };
+    const trails = [{ receiver: 'one', station_id: 7, segments: [[[0, 179.999], [0, -179.999]]] }];
+    await page.evaluate(({ point, trails }) => engine.update([point], false, false, undefined, false, trails), { point, trails });
+    const path = page.locator('.leaflet-overlay-pane .cam-trail');
+    await path.waitFor({ state: 'attached' });
+    assert.deepEqual(await view(page), before);
+    assert.ok(await path.evaluate(node => node.getTotalLength() > 5 && node.getTotalLength() < 200));
+    assert.equal(await path.evaluate(node => getComputedStyle(node).pointerEvents), 'none');
+    await page.getByRole('button', { name: /Reported station position.*Passenger car/ }).click();
+    assert.deepEqual(await page.evaluate(() => stats.choices), [[1]]);
+    await page.evaluate(() => {
+      engine.mapView.setView([0, engine.mapView.getCenter().lng - 360], engine.mapView.getZoom());
+    });
+    assert.ok(await path.evaluate(node => node.getTotalLength() > 5 && node.getTotalLength() < 200));
+    await page.evaluate(() => engine.clearTrails());
+    await path.waitFor({ state: 'detached' });
+    await page.evaluate(trails => {
+      engine.update([], false, false, undefined, false, trails);
+      engine.unmount();
+      engine.mount();
+    }, trails);
+    assert.equal(await path.count(), 0);
+  });
+});

@@ -78,12 +78,31 @@ const signalHistory = [signalPacket, ...[-1, -4, -8, -9, -10, -130].map((seconds
 const signalGroup = { ...group, ...signalPacket, count: signalHistory.length, first_received_us: signalHistory.at(-1).received_us };
 const hazard = { ...observation, packet_id: '5', message_type: 'DENM', longitude: 14.49, role: 'event', denm_origin: 11, denm_sequence: 4 };
 const points = scenario.has('positionless') ? [] : scenario.has('roles') || scenario.has('signals') ? [derived, hazard] : [observation, intersection];
+const friendlyBus = { ...packet, station_type: 6, cam: { speed_cms: 650, heading_deg: 81, drive_direction: 'forward' } };
+const stopped = { ...friendlyBus, id: '60', station_id: 8, station_type: 17, locations: [],
+  cam: { speed_cms: 0, heading_deg: 0, drive_direction: 'backward' }, error: 'unrecognized_capture_trailer', state: 'partial' };
+const roadworks = { ...packet, id: '61', message_type: 'DENM', locations: [],
+  denm: { cause_code: 3, subcause_code: 1, origin: 0, sequence: 0, detected_us: packet.received_us - 8e6,
+    updated_us: packet.received_us, validity_s: 120, valid_until_us: packet.received_us + 112e6 } };
+const unknownEvent = { ...roadworks, id: '62', denm: { cause_code: 212, subcause_code: 7 } };
+const cancelled = { ...roadworks, id: '63', denm: { origin: 0, sequence: 0, termination: 'isCancellation' } };
+const friendlyPackets = [friendlyBus, stopped, roadworks, unknownEvent, cancelled];
+if (scenario.has('friendly')) points.splice(0, points.length,
+  { ...observation, cam: friendlyBus.cam, station_type: friendlyBus.station_type },
+  { ...hazard, latitude: observation.latitude, longitude: observation.longitude, packet_id: roadworks.id, denm: roadworks.denm });
 if (scenario.has('signals-overlap')) points.push({ ...intersection, latitude: derived.latitude });
 if (scenario.has('wide')) {
   for (let index = 0; index < 501; index++) points.push({ ...observation, packet_id: String(100 + index) });
   points.push({ ...intersection, packet_id: '25', latitude: 48.21, longitude: 16.37 });
 }
 let finishExtent;
+let finishTrails;
+let delayTrails = false;
+let denyMap = false;
+window.delayTrails = () => { delayTrails = true; };
+window.mapDelayed = () => Boolean(finishTrails);
+window.finishTrails = () => { finishTrails?.(); finishTrails = undefined; };
+window.denyMap = () => { denyMap = true; };
 window.finishExtent = () => finishExtent?.();
 const isVisible = (point, bounds) => {
   if (!bounds) return true;
@@ -109,12 +128,25 @@ const hass = {
           return { items: [], extent: selected.length ? { south: Math.min(...latitudes), west: Math.min(...longitudes),
             north: Math.max(...latitudes), east: Math.max(...longitudes) } : null };
         }
+        if (denyMap) throw { code: 'unauthorized', message: 'Map access was revoked.' };
+        if (delayTrails && request.cam_trails) {
+          delayTrails = false;
+          await new Promise(resolve => { finishTrails = resolve; });
+        }
         const visible = selected.filter(point => isVisible(point, request.bounds));
+        const trail = request.cam_trails && visible.some(point => point.message_type === 'CAM')
+          ? { trails: [{ receiver: packet.receiver, station_id: 7, segments: [[[50.079, 14.428], [50.08, 14.43]]] }],
+            trails_truncated: true }
+          : {};
+
         return { items: visible.slice(0, request.limit), total: visible.length, truncated: visible.length > request.limit,
-          has_locations: selected.length > 0, has_positions: selected.length > 0 };
+          has_locations: selected.length > 0, has_positions: selected.length > 0, ...trail };
       }
-      case 'its_g5/groups': return { items: scenario.has('signals') ? [signalGroup] : [group, positionless] };
+      case 'its_g5/groups':
+        if (scenario.has('friendly')) return { items: friendlyPackets.map(packet => ({ ...group, ...packet })) };
+        return { items: scenario.has('signals') ? [signalGroup] : [group, positionless] };
       case 'its_g5/list': {
+        if (scenario.has('friendly')) return { items: request.filters.station_id === 7 ? [friendlyBus] : friendlyPackets };
         if (!scenario.has('signals')) return { items: request.filters.station_id === 7 ? [packet] : [packet, positionless] };
         const { start_us = 0, end_us = Infinity } = request.filters;
         const matches = signalHistory.filter(packet => packet.received_us >= start_us && packet.received_us < end_us);
@@ -124,6 +156,7 @@ const hass = {
       }
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/detail':
+        if (scenario.has('friendly')) return friendlyPackets.find(packet => packet.id === request.packet_id);
         if (request.packet_id === packet.id) return packet;
         if (scenario.has('signals') && request.packet_id === derived.packet_id) return signalPacket;
         if (scenario.has('roles') && request.packet_id === derived.packet_id) {
@@ -647,5 +680,126 @@ test('native map sharing defaults to private and requires mobile confirmation', 
     await settings.getByText('Sharing is off.').waitFor();
     assert.equal(await page.evaluate(() => window.requests.filter(request => request.type === 'its_g5/configure').at(-1).settings.native_map_enabled), false);
     await page.close();
+  });
+});
+
+test('friendly CAM and DENM reports share meaning across the drawer, map, messages and inspector', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
+    await page.goto(`${url}?friendly&grid`);
+    const busText = 'Bus · 23.4 km/h · E (81°)';
+    await page.locator('.packet-drawer').getByText(`Latest report · ${busText}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    const sheet = page.locator('.pick');
+    await sheet.getByText(busText, { exact: true }).waitFor();
+    await sheet.getByText('Major roadworks', { exact: true }).waitFor();
+    await sheet.getByLabel('Find a report').fill('roadworks');
+    assert.equal(await sheet.locator('.pick-row').count(), 1);
+    await sheet.getByRole('button', { name: 'Inspect packet' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('heading', { name: 'Road event' }).waitFor();
+    await dialog.getByText('Major roadworks', { exact: true }).waitFor();
+    await dialog.getByText('2 minutes', { exact: true }).waitFor();
+    await dialog.getByText('0 / 0', { exact: true }).waitFor();
+    await dialog.getByText('Signed · unverified').waitFor();
+    assert.equal(await dialog.getByRole('heading', { name: 'Coordinates' }).count(), 0);
+    await page.keyboard.press('Escape');
+    await expectFocus(sheet.getByRole('button', { name: 'Inspect packet' }));
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages' }).click();
+    await page.getByText(`Latest report · ${busText}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Show group CAM 7' }).click();
+    await page.locator('.group-expansion').getByText(busText, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Individual', exact: true }).click();
+    await page.getByText('Station type 17 · 0 km/h · N (0°)', { exact: true }).waitFor();
+    await page.getByText('unrecognized capture trailer', { exact: true }).waitFor();
+    await page.getByText('Road event · Code 212', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Inspect packet 60', exact: true }).click();
+    await dialog.getByRole('heading', { name: 'Station report' }).waitFor();
+    await dialog.getByText('Backward', { exact: true }).waitFor();
+    await dialog.getByText('0 km/h', { exact: true }).waitFor();
+    await page.evaluate(() => window.setThemeMode(true));
+    assert.equal(await dialog.locator('.report-detail').isVisible(), true);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Inspect packet 63', exact: true }).click();
+    await dialog.getByText('The originating station cancelled this event report.').waitFor();
+    assert.equal(await dialog.getByText('Validity window ends', { exact: true }).count(), 0);
+  });
+});
+
+test('CAM trail filters apply on demand and late or denied map replies clear the layer', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
+    await page.goto(`${url}?grid&viewer`);
+    const trail = page.locator('.cam-trail');
+    const filter = page.getByRole('button', { name: /^Filters(?: \(\d+\))?$/, exact: true });
+    const sheet = page.getByRole('dialog', { name: 'Filters' });
+    const toggle = sheet.getByRole('checkbox', { name: 'CAM trails' });
+    const apply = sheet.getByRole('button', { name: 'Apply filters' });
+    await page.getByRole('button', { name: '2 positions' }).waitFor();
+    await filter.click();
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.check();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
+    await filter.click();
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.check();
+    const before = await page.evaluate(() => window.requests.length);
+    await apply.click();
+    await trail.waitFor();
+    await page.getByText('CAM trails limited to 20 senders and 300 samples per sender.').waitFor();
+    const enabled = await page.evaluate(before => window.requests.slice(before)
+      .filter(request => request.type === 'its_g5/map'), before);
+    assert.ok(enabled.some(request => request.bounds && request.cam_trails));
+    assert.ok(enabled.every(request => !request.extent_only));
+
+    await page.getByLabel('Map mode').selectOption('observations');
+    await trail.waitFor();
+    assert.ok(await page.evaluate(() => window.requests.some(request => request.mode === 'observations' && request.cam_trails)));
+    await page.evaluate(() => { window.delayTrails(); window.invalidate('packets'); });
+    await page.waitForFunction(() => window.mapDelayed());
+    await filter.click();
+    await toggle.uncheck();
+    await apply.click();
+    await trail.waitFor({ state: 'detached' });
+    await page.evaluate(() => window.finishTrails());
+    const navigation = page.getByRole('navigation');
+    await navigation.getByRole('button', { name: 'Messages' }).click();
+    await navigation.getByRole('button', { name: 'Map' }).click();
+    await page.getByRole('button', { name: '2 observations' }).waitFor();
+    assert.equal(await trail.count(), 0);
+    await filter.click();
+    await toggle.check();
+    await apply.click();
+    await trail.waitFor();
+    await filter.click();
+    await sheet.getByRole('button', { name: 'Clear filters' }).click();
+    await trail.waitFor({ state: 'detached' });
+    await filter.click();
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.check();
+    await apply.click();
+    await trail.waitFor();
+    await page.evaluate(() => { window.denyMap(); window.invalidate('packets'); });
+    await page.getByText('Map access was revoked.').waitFor();
+    assert.equal(await trail.count(), 0);
+    assert.equal(await navigation.getByRole('button', { name: 'Settings' }).count(), 0);
+  });
+});
+
+test('CAM trails stay empty when matching reports have no coordinates', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage();
+    await page.goto(`${url}?grid&positionless`);
+    await page.getByText('Packets received without usable positions.').waitFor();
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
+    const sheet = page.getByRole('dialog', { name: 'Filters' });
+    await sheet.getByRole('checkbox', { name: 'CAM trails' }).check();
+    await sheet.getByRole('button', { name: 'Apply filters' }).click();
+    await page.waitForFunction(() => window.requests.some(request => request.cam_trails && request.bounds));
+    await page.getByText('Packets received without usable positions.').waitFor();
+    assert.equal(await page.locator('.cam-trail').count(), 0);
   });
 });

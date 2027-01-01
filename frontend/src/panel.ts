@@ -3,6 +3,7 @@ import { button, element, input, labeled, select } from './dom';
 import { duration, errorText, identifier, localInput, localTime, messageTypes } from './format';
 import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
+import { compactSummary, messageLabel } from './message-summary';
 import { settingsView, updateNativeSummary } from './settings-view';
 import { signalGroups, signalIntersectionName } from './signal-groups';
 import { SignalTimeline, TimelineIntersection } from './signal-timeline';
@@ -41,6 +42,7 @@ class ItsG5Panel extends HTMLElement {
   private readonly mapToolbar = element('div', { className: 'map-toolbar' });
   private readonly mapChoices = element('div', { className: 'map-choices' });
   private readonly legend = element('div', { className: 'legend map-overlay' });
+  private readonly trailLegend = element('p', { className: 'trail-legend', text: t('camTrailsLegend') });
   private readonly mapFeedback = element('div', { className: 'map-feedback' });
   private readonly packetDrawer = element('section', { className: 'packet-drawer' });
   private readonly drawerHeading = element('h2', { text: t('count') });
@@ -96,6 +98,7 @@ class ItsG5Panel extends HTMLElement {
   private customEnd = '';
   private filters: Filters = {};
   private grouped = true;
+  private camTrails = false;
   private pausedAt?: number;
   private paged = false;
   private drawerSize = 1;
@@ -155,6 +158,12 @@ class ItsG5Panel extends HTMLElement {
     const first = !this.hassState;
     const changed = this.hassState?.connection !== hass.connection;
     const wasAdmin = this.hassState?.user?.is_admin;
+    const changedUser = !first && this.hassState?.user?.id !== hass.user?.id;
+    if (changedUser) {
+      this.camTrails = false;
+      this.syncMapToolbar();
+    }
+    if (changed || changedUser) this.invalidateMapTrails();
     this.hassState = hass;
     if (changed || (wasAdmin && !hass.user?.is_admin)) this.surfaces.close('signals');
     this.map.setStorageScope(hass.user?.id);
@@ -169,7 +178,7 @@ class ItsG5Panel extends HTMLElement {
       else this.removeAttribute('theme-mode');
     }
     if (changed) this.stopSubscription();
-    if (first || changed) this.visibilityChanged();
+    if (first || changed || changedUser) this.visibilityChanged();
   }
 
   connectedCallback(): void {
@@ -186,6 +195,7 @@ class ItsG5Panel extends HTMLElement {
     this.surfaces.close('signals');
     this.visibilityObserver.disconnect();
     this.onScreen = false;
+    this.clearMapTrails();
     this.map.unmount();
     this.toolbarObserver.disconnect();
     this.fitSequence++;
@@ -262,7 +272,10 @@ class ItsG5Panel extends HTMLElement {
   private switchTab(tab: Tab): void {
     if (tab === this.tab) return;
     this.surfaces.closeAll();
-    if (this.tab === 'map') this.map.unmount();
+    if (this.tab === 'map') {
+      this.clearMapTrails();
+      this.map.unmount();
+    }
     this.tab = tab;
     this.paged = false;
     this.openGroups.clear();
@@ -311,7 +324,9 @@ class ItsG5Panel extends HTMLElement {
       this.pausedAt = this.paused ? undefined : Date.now() * 1000;
       pause.setAttribute('aria-pressed', String(this.paused));
       pause.textContent = this.paused ? t('resume') : t('pause');
+      if (this.camTrails && this.tab === 'map') this.invalidateMapTrails();
       if (!this.paused) void this.reload();
+      else if (this.camTrails && this.tab === 'map') void this.loadMap();
     });
     pause.setAttribute('aria-pressed', String(this.paused));
     return element('div', { className: 'toolbar' }, this.tab !== 'stations' ? element('div', { className: 'segments' }, grouped, individual) : null,
@@ -347,13 +362,14 @@ class ItsG5Panel extends HTMLElement {
     this.mapMode.setAttribute('aria-label', t('mapMode'));
     this.mapMode.addEventListener('change', () => {
       this.mode = this.mapMode.value === 'observations' ? 'observations' : 'latest';
-      this.fitSequence++;
+      this.invalidateMapTrails();
       void this.loadMap();
     });
     this.mapFilter.setAttribute('aria-haspopup', 'dialog');
     this.mapLegend.setAttribute('aria-expanded', 'false');
     this.mapFeedback.setAttribute('role', 'status');
     this.legend.hidden = true;
+    this.trailLegend.hidden = true;
     this.legend.append(...([
       ['station', '◉ ↗', t('legendMobile')], ['roadside', '⌁', t('legendRsu')], ['infrastructure', '▣', t('infrastructure')],
       ['event', '▲', t('event')], ['derived', '◇', t('derived')],
@@ -362,6 +378,7 @@ class ItsG5Panel extends HTMLElement {
       icon.setAttribute('aria-hidden', 'true');
       return element('div', {}, icon, label);
     }));
+    this.legend.append(this.trailLegend);
     this.mapToolbar.append(this.mapPeriod, this.mapFilter, this.mapMode, this.mapLegend);
     this.mapChoices.hidden = true;
     this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback);
@@ -406,7 +423,9 @@ class ItsG5Panel extends HTMLElement {
     this.mapPeriod.value = this.range;
     this.mapMode.value = this.mode;
     const count = Object.keys(this.filters).filter(key => !['start_us', 'end_us', 'denm_sequence'].includes(key)).length;
-    this.mapFilter.textContent = count ? t('activeFilters', { count }) : t('filter');
+    const active = count + Number(this.camTrails);
+    this.mapFilter.textContent = active ? t('activeFilters', { count: active }) : t('filter');
+    this.trailLegend.hidden = !this.camTrails;
   }
 
   private layoutMap(): void {
@@ -516,7 +535,12 @@ class ItsG5Panel extends HTMLElement {
     apply.type = 'submit';
     const actions = element('div', { className: 'toolbar filter-actions' }, apply, button(t('clear'), () => this.clearFilters(map)));
     const main = element('div', { className: 'filter-main' }, labeled(t('received'), period), labeled(t('search'), search), map ? null : actions);
-    const form = element('form', { className: 'filters' }, main, times, map ? fields : advanced, info, map ? actions : null);
+    const trailToggle = input('checkbox', '', { 'aria-describedby': 'cam-trails-hint' });
+    trailToggle.checked = this.camTrails;
+    const trailHint = element('p', { className: 'form-note', text: t('camTrailsHint') });
+    trailHint.id = 'cam-trails-hint';
+    const trails = map ? element('div', {}, labeled(t('camTrails'), trailToggle), trailHint) : null;
+    const form = element('form', { className: 'filters' }, main, times, map ? fields : advanced, trails, info, map ? actions : null);
     const showTime = () => { times.hidden = period.value !== 'custom'; start.required = !times.hidden; end.required = !times.hidden; };
     period.addEventListener('change', showTime);
     showTime();
@@ -534,7 +558,7 @@ class ItsG5Panel extends HTMLElement {
           security: security.value || undefined,
           state: state.value || undefined,
           search: search.value.trim() || undefined,
-        }, period.value, start.value, end.value);
+        }, period.value, start.value, end.value, map ? trailToggle.checked : this.camTrails);
         if (map) this.surfaces.close('filter');
         info.textContent = '';
       } catch (error) { info.textContent = errorText(error); }
@@ -542,7 +566,10 @@ class ItsG5Panel extends HTMLElement {
     (map ? this.filterDialogBody : this.filterArea).replaceChildren(form);
   }
 
-  private applyFilters(values: Filters, range: string, start: string, end: string): void {
+  private applyFilters(values: Filters, range: string, start: string, end: string, camTrails = this.camTrails): void {
+    const onlyTrails = camTrails !== this.camTrails && range === this.range && start === this.customStart &&
+      end === this.customEnd && Object.entries(values).every(([key, value]) => value === this.filters[key as keyof Filters]) &&
+      Object.keys(this.filters).every(key => ['start_us', 'end_us'].includes(key) || key in values);
     const filters = { ...values, start_us: undefined, end_us: undefined };
     if (range === 'custom') {
       const from = this.date(start), until = this.date(end);
@@ -551,6 +578,13 @@ class ItsG5Panel extends HTMLElement {
     } else if (range !== 'live') {
       const until = Date.now() * 1000;
       Object.assign(filters, { start_us: until - minutes[range] * 60_000_000, end_us: until });
+    }
+    this.camTrails = camTrails;
+    this.invalidateMapTrails();
+    if (onlyTrails) {
+      this.syncMapToolbar();
+      void this.loadMap();
+      return;
     }
     this.range = range;
     this.customStart = start;
@@ -562,7 +596,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private clearFilters(map: boolean): void {
-    this.applyFilters({}, 'live', '', '');
+    this.applyFilters({}, 'live', '', '', map ? false : this.camTrails);
     if (map) this.surfaces.close('filter');
     else this.buildFilters();
   }
@@ -675,6 +709,21 @@ class ItsG5Panel extends HTMLElement {
     }, 350);
   }
 
+  private invalidateMapTrails(): void {
+    this.mapSequence++;
+    this.fitSequence++;
+    this.clearMapTrails();
+  }
+
+  private clearMapTrails(): void {
+    this.map.clearTrails();
+    if (this.mapResult) {
+      delete this.mapResult.trails;
+      delete this.mapResult.trails_truncated;
+    }
+    this.mapFeedback.querySelector('.trail-limit')?.remove();
+  }
+
   private get mapRequest(): Record<string, unknown> {
     return { filters: this.effectiveFilters(), limit: MAP_PAGE, mode: this.mode, live: this.range === 'live' };
   }
@@ -686,15 +735,17 @@ class ItsG5Panel extends HTMLElement {
     const serial = ++this.mapSequence;
     const bounds = this.map.bounds();
     try {
-      const result = await this.call<MapPage>('map', { ...this.mapRequest, bounds });
+      const result = await this.call<MapPage>('map', { ...this.mapRequest, bounds, ...(this.camTrails && bounds ? { cam_trails: true } : {}) });
       if (serial !== this.mapSequence) return;
       this.mapResult = result;
       this.mapFailed = false;
-      this.map.update(result.items, this.mode === 'observations', Boolean(result.truncated), undefined, this.range === 'live' && !this.paused);
+      this.map.update(result.items, this.mode === 'observations', Boolean(result.truncated), undefined,
+        this.range === 'live' && !this.paused, this.camTrails ? result.trails : undefined);
       this.renderMapFeedback();
     } catch (error) {
       if (serial !== this.mapSequence) return;
       this.mapFailed = true;
+      this.clearMapTrails();
       this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.loadMap(); }));
     }
   }
@@ -703,6 +754,7 @@ class ItsG5Panel extends HTMLElement {
     if (!this.status || !this.visible || this.tab !== 'map') return;
     this.pendingMapFit = false;
     const serial = ++this.fitSequence;
+    this.mapSequence++;
     const navigation = this.map.navigationRevision;
     try {
       const result = await this.call<MapPage>('map', { ...this.mapRequest, extent_only: true });
@@ -714,6 +766,7 @@ class ItsG5Panel extends HTMLElement {
     } catch (error) {
       if (serial !== this.fitSequence || navigation !== this.map.navigationRevision) return;
       this.mapFailed = true;
+      this.clearMapTrails();
       this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.fitMap(); }));
     }
   }
@@ -734,6 +787,9 @@ class ItsG5Panel extends HTMLElement {
       this.mapFeedback.replaceChildren(t('noMarkers'), button(t('findPositions'), () => { void this.fitMap(); }, 'quiet'));
     } else {
       this.mapFeedback.replaceChildren(result.has_positions ? t('noLivePositions') : t('positionlessPackets'));
+    }
+    if (this.camTrails && result.trails_truncated) {
+      this.mapFeedback.append(element('p', { className: 'trail-limit', text: t('camTrailsLimited') }));
     }
   }
 
@@ -766,7 +822,7 @@ class ItsG5Panel extends HTMLElement {
     if (multiple) {
       const search = input('search', '', { placeholder: t('searchMarkers'), 'aria-label': t('searchMarkers') });
       const entries = points.map(point => {
-        const description = [this.markerHeading(point), point.message_type, point.packet_id, this.receiver(point.receiver), point.receiver].join(' ').toLowerCase();
+        const description = [this.markerHeading(point), point.message_type, point.packet_id, this.receiver(point.receiver), point.receiver, messageLabel(point)].join(' ').toLowerCase();
         return { description, row: this.markerSummary(point, true) };
       });
       const show = () => {
@@ -797,9 +853,10 @@ class ItsG5Panel extends HTMLElement {
     const provenance = point.derived ? t('derived') : t('reportedPosition');
     const subtitle = [point.message_type, this.receiver(point.receiver), duration(point.received_us, this.hassState?.language)].filter(Boolean).join(' · ');
     const coordinates = `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
+    const summary = compactSummary(point, this.hassState?.language);
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
     const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
-      element('p', { text: subtitle }), element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
+      element('p', { text: subtitle }), summary ? element('strong', { text: summary }) : null, element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
       point.message_type === 'SPATEM' ? signalGroups(point.signal_intersections) : null);
     const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
     if (point.message_type === 'SPATEM' && point.station_id != null && point.intersection_id != null) {
@@ -888,9 +945,11 @@ class ItsG5Panel extends HTMLElement {
     const label = packet.station_id == null ? t('unknownSender') : `${t('station')} ${packet.station_id}`;
     const inspect = button(t('open'), () => this.openPacket(packet.id), 'quiet');
     inspect.setAttribute('aria-label', `${t('open')} ${id}`);
+    const summary = compactSummary(packet, this.hassState?.language);
     return element('article', { className: 'packet-row' }, choose, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }),
-      element('div', { className: 'row-body' }, element('strong', { text: packet.summary || label }),
+      element('div', { className: 'row-body' }, element('strong', { text: summary ?? (packet.summary || label) }),
         element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
+        summary && packet.error ? element('p', { text: packet.error.replaceAll('_', ' ') }) : null,
         packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null),
       element('span', { className: 'chip', text: enumText(packet.state) }), inspect);
   }
@@ -929,8 +988,10 @@ class ItsG5Panel extends HTMLElement {
     const label = `${this.receiver(row.receiver)} · ${t('station')} ${row.station_id}`;
     const filters = (): Filters => ({ ...this.effectiveFilters(), receiver: row.receiver,
       station_id: row.station_id ?? undefined, message_type: row.message_type });
+    const summary = compactSummary(row, this.hassState?.language);
     const head = element('div', { className: 'group-head' }, element('span', { className: 'packet-type', text: row.message_type || t('unknown') }),
-      element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: row.summary || '' }),
+      element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: summary ? `${t('latestReport')} · ${summary}` : row.summary || '' }),
+        summary && row.error ? element('p', { text: row.error.replaceAll('_', ' ') }) : null,
         element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),
         row.message_type === 'SPATEM' ? signalGroups(row.signal_intersections, key) : null),
       element('span', { className: 'chip', text: `${t('count')} ${row.count}` }));
@@ -1026,7 +1087,7 @@ class ItsG5Panel extends HTMLElement {
       if (!packet) { this.inspectorBody.replaceChildren(element('p', { text: t('expired') })); return; }
       this.inspectorBody.replaceChildren(packetView(packet, {
         time: value => this.time(value), receiver: receiver => this.receiver(receiver), download: (ids, format) => this.download(ids, format),
-        canNotify: this.hassState?.user?.is_admin === true,
+        language: this.hassState?.language, canNotify: this.hassState?.user?.is_admin === true,
         destinations: () => this.destinations(), notify: (packetId, destination) => this.call('notify', { packet_id: String(packetId), destination }),
         link: packetId => this.packetLink(packetId), open: packetId => this.openPacket(packetId),
       }));

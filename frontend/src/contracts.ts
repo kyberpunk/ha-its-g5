@@ -17,7 +17,28 @@ export type Filters = {
   end_us?: number;
 };
 
-export interface Packet {
+export interface MessageMetadata {
+  message_type?: string | null;
+  station_type?: number | string | null;
+  cam?: {
+    speed_cms?: number | null;
+    heading_deg?: number | null;
+    drive_direction?: string | null;
+  };
+  denm?: {
+    cause_code?: number | null;
+    subcause_code?: number | null;
+    origin?: number | null;
+    sequence?: number | null;
+    termination?: string | null;
+    detected_us?: number | null;
+    updated_us?: number | null;
+    validity_s?: number | null;
+    valid_until_us?: number | null;
+  };
+}
+
+export interface Packet extends MessageMetadata {
   id: Id;
   received_us: number;
   receiver: string;
@@ -28,7 +49,6 @@ export interface Packet {
   message_type?: string;
   protocol_version?: number;
   station_id?: number | null;
-  station_type?: number | string | null;
   security?: string;
   summary?: string;
   byte_length?: number;
@@ -69,25 +89,31 @@ export interface Location {
   source_packet_id?: Id;
 }
 
-export interface Observation extends Location {
+export interface Observation extends Location, MessageMetadata {
   packet_id: Id;
   receiver: string;
   station_id?: number | null;
-  station_type?: number | string | null;
   heading?: number | null;
   security?: string | null;
   denm_origin?: number | null;
   denm_sequence?: number | null;
   marker_key?: string;
   signal_intersections?: SignalIntersection[];
-  message_type?: string | null;
   received_us: number;
+}
+
+export interface CamTrail {
+  receiver: string;
+  station_id: number;
+  segments: [number, number][][];
 }
 
 export interface MapPage extends Page<Observation> {
   total?: number;
   has_locations?: boolean;
   has_positions?: boolean;
+  trails?: CamTrail[];
+  trails_truncated?: boolean;
   extent?: { south: number; west: number; north: number; east: number } | null;
 }
 

@@ -60,3 +60,6 @@
   .map-controls { grid-template-columns:repeat(3,auto); gap:3px; }
   .map-controls button { width:34px; height:34px; }
 }
+
+.leaflet-overlay-pane .cam-trail { stroke:var(--accent-strong,var(--primary-color,#007ea5)); }
+.leaflet-overlay-pane .cam-trail-outline { stroke:var(--surface,light-dark(#fff,#171717)); }

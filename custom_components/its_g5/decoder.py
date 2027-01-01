@@ -8,7 +8,7 @@ from zlib import crc32
 
 from .decoder_fields import field, group, has_unknown, project
 
-DECODER_VERSION = "1.0.2"
+DECODER_VERSION = "1.0.3"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)
@@ -384,8 +384,12 @@ def _extract_metadata(kind, decoded, result):
         choice, high_frequency = parameters["highFrequencyContainer"]
         if choice == "basicVehicleContainerHighFrequency":
             heading = high_frequency["heading"]["headingValue"]
-            if 0 <= heading <= 3600:
+            if 0 <= heading < 3600:
                 references.append({"kind": "cam_heading", "degrees": heading / 10})
+            references.append({
+                "kind": "cam_motion", "speed_cms": high_frequency["speed"]["speedValue"],
+                "drive_direction": high_frequency["driveDirection"],
+            })
     elif kind == "DENM":
         management = decoded["denm"]["management"]
         result["station_type"] = management["stationType"]

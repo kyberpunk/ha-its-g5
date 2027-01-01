@@ -56,6 +56,16 @@ def _cam(station=STATION, station_type=6, position=None):
     })
 
 
+def moving_cams(steps=4, senders=1):
+    """Generate interleaved mobile reports with a small eastbound displacement."""
+    return [
+        frame(2001, _cam(STATION + sender, position=_position(
+            latitude=LATITUDE + 5000 * sender, longitude=LONGITUDE + 15 * step,
+        )))
+        for step in range(steps) for sender in range(senders)
+    ]
+
+
 def _denm(detection=700000000000, reference=700000004000, position=None, *, termination=None, duration=120):
     management = {
         "actionID": {"originatingStationID": STATION + 1, "sequenceNumber": 77},

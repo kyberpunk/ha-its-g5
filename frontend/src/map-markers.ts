@@ -1,6 +1,7 @@
 import { divIcon, DomEvent, latLng, Map as LeafletMap, marker, Marker } from 'leaflet';
 import { Observation } from './contracts';
 import { button } from './dom';
+import { messageLabel } from './message-summary';
 import { t } from './strings';
 
 const CELL_SIZE = 54;
@@ -137,7 +138,7 @@ export class TrafficMarkers {
     const countLabel = clustered ? truncated ? 'loadedObservations' : 'cluster' : truncated ? 'loadedPositions' : 'positionCount';
     const label = count > 1
       ? t(countLabel, { count })
-      : `${name} · ${first.message_type ?? t('unknown')} · ${first.receiver}`;
+      : [name, first.message_type ?? t('unknown'), messageLabel(first), first.receiver].filter(Boolean).join(' · ');
     const style = count > 1 ? `cluster/${count}/${truncated}` : `${kind}/${first.heading}`;
     entry.control.title = label;
     entry.control.setAttribute('aria-label', label);

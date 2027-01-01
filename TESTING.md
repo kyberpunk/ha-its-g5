@@ -18,6 +18,7 @@ Run the isolated Docker acceptance tests from the repository root. The lab binds
 tools/run_lab.sh
 docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py
 docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py --native
+docker compose -p its-g5-lab -f compose.lab.yaml exec -T ha python /lab/tests/lab_benchmark.py --trails
 docker run --rm --volume "$PWD:/github/workspace:ro" ghcr.io/home-assistant/hassfest
 ```
 
@@ -75,6 +76,18 @@ The same five-second synthetic CAM workload was run before and after the map upg
 | 50 | 250 | 7.80 ms | 6.84 ms | 5.73 ms |
 
 Two ten-second bursts of 500 identical synthetic roadside-unit frames each committed all 500 with zero drops. With sharing off, list and map p95 were 11.66 ms and 8.44 ms. With sharing enabled, they were 13.71 ms and 7.50 ms, and Home Assistant recorded one geolocation state change for one marker. The lab container used 348 MiB after the tests, including Home Assistant and Recorder. These short runs describe local x86-64 Docker behavior.
+
+### CAM trails comparison
+
+On Docker Engine 29.1.3 inside WSL, the lab paired Latest viewport queries with CAM trails off and on while replaying moving synthetic CAMs for approximately five seconds per rate. It committed all 305 packets across the three runs. JSON sizes are the maximum observed compact response sizes before transport compression. The enabled query ran after the disabled query in each pair.
+
+| Target packets/s | Senders | Map p95 off | Map p95 on | Max JSON off | Max JSON on |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 6.35 ms | 4.00 ms | 600 B | 829 B |
+| 10 | 10 | 6.17 ms | 7.53 ms | 5,271 B | 7,238 B |
+| 50 | 20 | 7.10 ms | 8.02 ms | 10,461 B | 17,898 B |
+
+The trail lookup uses the existing station/time index. The test suite verifies that disabled, unbounded and extent-only requests skip trail queries. The archive upgrade test opens a real version-5 database, refreshes older captures across a restart and checks packet IDs, bytes, receive times and receiver counts. The Docker smoke test checks moving CAMs in both map modes, positionless CAM inspection and DENM cancellation. The browser suite verifies summary labels, removable trails, antimeridian rendering and delayed replies. This change passed 70 Python tests and 22 browser tests.
 
 ## Coverage
 

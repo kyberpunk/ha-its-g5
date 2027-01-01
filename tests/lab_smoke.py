@@ -290,6 +290,12 @@ async def exercise(http, token, owner, session, entry_id):
     assert signed, rows
     detail = await owner.call("its_g5/detail", packet_id=cam["id"])
     assert detail["tree"] and detail["locations"], detail
+    expected_motion = {"speed_cms": 650, "heading_deg": 81, "drive_direction": "forward"}
+    assert cam["cam"] == detail["cam"] == recovered["cam"] == expected_motion
+    denm = next(row for row in rows if row["message_type"] == "DENM")
+    event = denm["denm"]
+    assert (event["cause_code"], event["subcause_code"], event["validity_s"]) == (3, 1, 120)
+    assert (await owner.call("its_g5/detail", packet_id=denm["id"]))["denm"] == event
     exported = await get_export(http, owner, [cam["id"]], "json")
     assert b"9007199254740993" in exported
 
@@ -316,6 +322,9 @@ async def exercise(http, token, owner, session, entry_id):
     now = await owner.call("its_g5/map", filters=filters)
     observations = await owner.call("its_g5/map", filters=filters, mode="observations", bounds=[-180, -90, 180, 90])
     assert observations["items"] and now["items"], (observations, now)
+    assert next(point for point in observations["items"] if point["packet_id"] == cam["id"])["cam"] == expected_motion
+    for page in (groups, now, observations):
+        assert next(row for row in page["items"] if row["message_type"] == "DENM")["denm"] == event
     extent = await owner.call("its_g5/map", filters=filters, mode="observations", extent_only=True, limit=1)
     assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
@@ -462,7 +471,7 @@ async def native_states(socket):
 
 async def exercise_native(http, token, owner, session, entry_id, *, browser=False):
     sys.path.insert(0, "/lab")
-    from tools.fixtures import native_fixtures
+    from tools.fixtures import STATION, native_fixtures
 
     run = secrets.token_hex(4)
     fixtures = {label: (f"{receiver}-{run}", data) for receiver, label, data in native_fixtures()}
@@ -491,6 +500,13 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
             lambda result: len(result["items"]) == len(initial)
             and all(row["state"] != "pending" for row in result["items"]),
         )
+        positionless = next(row for row in archived["items"] if row["message_type"] == "CAM"
+                            and row["station_id"] == STATION)
+        detail = await owner.call("its_g5/detail", packet_id=positionless["id"])
+        assert not detail["locations"] and detail["cam"]["speed_cms"] == 650
+        assert await get_export(http, owner, [detail["id"]], "raw") == fixtures["positionless"][1]
+        latest = await owner.call("its_g5/map", filters={"message_type": "DENM", "start_us": began})
+        assert len(latest["items"]) == 1, latest
         assert not await native_states(owner), "Archive ingestion created locations while sharing was off"
         await owner.call("its_g5/configure", settings={"native_map_enabled": True})
         states = await count(4)
@@ -513,6 +529,14 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
             return
 
         await send("hazard-end", "hazard")
+        cancelled = await eventually(
+            lambda: owner.call("its_g5/list", filters={"message_type": "DENM", "start_us": began}),
+            lambda page: any(row.get("denm", {}).get("termination") == "isCancellation" for row in page["items"]),
+        )
+        ended = next(row for row in cancelled["items"] if row["denm"]["termination"] == "isCancellation")
+        assert (await owner.call("its_g5/detail", packet_id=ended["id"]))["denm"]["valid_until_us"] is None
+        latest = await owner.call("its_g5/map", filters={"message_type": "DENM", "start_us": began})
+        assert latest["items"] == [], latest
         current = await count(3)
         assert all("Intersection" in state["attributes"]["friendly_name"]
                    or "Roadside unit" in state["attributes"]["friendly_name"] for state in current)
@@ -554,6 +578,34 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
         if not keep_for_browser:
             await owner.call("its_g5/configure", settings={"native_map_enabled": False})
             await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC)
+
+
+async def exercise_trails(owner):
+    from tools.fixtures import moving_cams
+
+    receiver = f"trails-{secrets.token_hex(4)}"
+    filters = {"receiver": receiver, "start_us": time.time_ns() // 1000}
+    frames = moving_cams()
+    await asyncio.to_thread(publish, [(LAB_TOPIC.replace("+", receiver), frame, False) for frame in frames])
+    await eventually(
+        lambda: owner.call("its_g5/list", filters=filters),
+        lambda page: len(page["items"]) == len(frames) and all(row.get("cam") for row in page["items"]),
+    )
+    bounds = [14.4, 50.1, 14.5, 50.2]
+    base = await owner.call("its_g5/map", filters=filters, bounds=bounds)
+    assert "trails" not in base
+    await owner.call("its_g5/map", cam_trails="yes", expected_error="invalid_format")
+    extent = await owner.call("its_g5/map", filters=filters, extent_only=True, cam_trails=True)
+    assert "trails" not in extent
+    for mode in ("latest", "observations"):
+        response = await owner.call("its_g5/map", filters=filters, bounds=bounds, mode=mode, cam_trails=True)
+        assert not response["trails_truncated"]
+        trail, = response["trails"]
+        route, = trail["segments"]
+        assert len(route) == len(frames) and trail["receiver"] == receiver, trail
+        assert route[-1] == [response["items"][0][key] for key in ("latitude", "longitude")]
+        assert [point[1] for point in route] == sorted(point[1] for point in route)
+    print("Moving CAM trail passed bounded Latest and Cluster observations queries.")
 
 
 async def broker_state_check(owner, connected):
@@ -630,6 +682,7 @@ async def main():
             elif not args.setup_only:
                 check_rule_gate()
                 await exercise(http, token, owner, session, entry_id)
+                await exercise_trails(owner)
                 await exercise_native(http, token, owner, session, entry_id)
         await owner.close()
 

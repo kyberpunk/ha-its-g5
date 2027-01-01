@@ -1,12 +1,14 @@
 import { Destination, FieldNode, Id, Packet } from './contracts';
 import { button, details, element, labeled, select } from './dom';
 import { errorText, textValue } from './format';
+import { messageDetail } from './message-summary';
 import { signalGroups } from './signal-groups';
 import { enumText, t } from './strings';
 
 export type ExportFormat = 'raw' | 'json' | 'pcap';
 
 interface Actions {
+  language?: string;
   time(value?: number): string;
   receiver(id: string): string;
   download(ids: Id[], format: ExportFormat): Promise<void>;
@@ -134,7 +136,9 @@ export function packetView(packet: Packet, actions: Actions): HTMLElement {
       tree.append(section);
     }
   } else tree.append(element('p', { text: t('noTree') }));
-  return element('div', { className: 'packet-detail' }, tags(packet), element('p', { className: 'packet-summary', text: packet.summary ?? t('noTree') }),
+  const summary = messageDetail(packet, actions.time, actions.language);
+  return element('div', { className: 'packet-detail' }, tags(packet),
+    summary ?? element('p', { className: 'packet-summary', text: packet.summary ?? t('noTree') }),
     packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections) : null,
     element('dl', { className: 'metrics packet-meta' },
       metric(t('receiver'), actions.receiver(packet.receiver)), metric(t('received'), actions.time(packet.received_us)), metric(t('timestampSource'), packet.timestamp_source ?? t('haReceive')),

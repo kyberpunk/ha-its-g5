@@ -12,6 +12,7 @@ from pycrate_asn1dir.ITS_IS import MAPEM_PDU_Descriptions
 from custom_components.its_g5.decoder import decode
 from tools.fixtures import (
     LLC,
+    _cam,
     MAC_QOS,
     STATION,
     common_payload,
@@ -59,7 +60,10 @@ def test_map_event_and_requestor_provenance(samples):
     assert cam["station_id"] == STATION
     assert cam["station_type"] == 6
     assert cam["locations"] == [{"role": "station", "latitude": 50.1234567, "longitude": 14.456789}]
-    assert cam["references"] == [{"kind": "cam_heading", "degrees": 81.0}]
+    assert cam["references"] == [
+        {"kind": "cam_heading", "degrees": 81.0},
+        {"kind": "cam_motion", "speed_cms": 650, "drive_direction": "forward"},
+    ]
     denm = decode(samples["denm"])
     assert denm["locations"][0]["role"] == "event"
     assert denm["references"] == [{
@@ -257,3 +261,38 @@ def test_metadata_only_and_concurrent_reads(samples):
         assert decode(payload, include_tree=False) == {**result, "tree": []}
     assert samples["signed-digest"] == samples["duplicate"]
     assert decode(samples["unknown"])["error"] == "unsupported_btp_port"
+
+
+@pytest.mark.parametrize("heading,speed,direction,degrees", [
+    (0, 0, "forward", 0), (3599, 16382, "backward", 359.9),
+    (3600, 16383, "unavailable", None), (3601, 650, "forward", None),
+])
+def test_cam_motion_and_heading_boundaries(heading, speed, direction, degrees):
+    schema = CAM_PDU_Descriptions.CAM
+    schema.from_uper(_cam(station_type=5))
+    value = deepcopy(schema.get_val())
+    vehicle = value["cam"]["camParameters"]["highFrequencyContainer"][1]
+    vehicle["heading"]["headingValue"] = heading
+    vehicle["speed"]["speedValue"] = speed
+    vehicle["driveDirection"] = direction
+    result = decode(frame(2001, schema.to_uper(value)), include_tree=False)
+    assert (result["state"], result["station_type"]) == ("complete", 5)
+    expected = [] if degrees is None else [{"kind": "cam_heading", "degrees": degrees}]
+    assert result["references"] == [*expected, {
+        "kind": "cam_motion", "speed_cms": speed, "drive_direction": direction,
+    }]
+
+
+def test_rsu_and_termination_without_situation(samples):
+    from pycrate_asn1dir.ITS_DENM_3 import DENM_PDU_Descriptions
+
+    rsu = decode(frame(2001, _cam(station_type=15)), include_tree=False)
+    assert (rsu["state"], rsu["station_type"], rsu["references"]) == ("complete", 15, [])
+    schema = DENM_PDU_Descriptions.DENM
+    schema.from_uper(_facilities_payload(samples["denm"]))
+    value = deepcopy(schema.get_val())
+    del value["denm"]["situation"]
+    value["denm"]["management"]["termination"] = "isCancellation"
+    result = decode(frame(2002, schema.to_uper(value)), include_tree=False)
+    action, = result["references"]
+    assert (action["termination"], action["cause_code"], action["subcause_code"]) == ("isCancellation", None, None)

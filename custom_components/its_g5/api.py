@@ -18,6 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from . import notifications
 from .const import DOMAIN, EXPLORER_ACCESS_ALL, MAX_PACKET_ID, MAX_TIMESTAMP_US, PAGE_LIMIT
 from .exports import MAX_EXPORT_BYTES, MAX_SELECTION, encode_json_value, encode_pcap
+from .message_summary import message_summary
 from .settings import explorer_access, normalize_settings
 
 _FILTER = {
@@ -98,6 +99,7 @@ def _public_row(row, result):
         "tree": result.get("tree", []),
         "locations": result.get("locations", []),
         "references": result.get("references", []),
+        **message_summary(row, result.get("references", ())),
         "notification_preview": notifications.preview(row, result or row),
     }
 
@@ -137,7 +139,7 @@ async def _map(runtime, connection, msg):
         mobile_since = at_us - runtime.settings.get("native_map_mobile_minutes", 5) * 60_000_000
     return await runtime.db(
         "map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"),
-        msg["extent_only"], mobile_since,
+        msg["extent_only"], mobile_since, msg.get("cam_trails", False),
     )
 
 
@@ -338,6 +340,7 @@ def register(hass):
             probatio.Optional("limit", default=300): probatio.All(int, probatio.Range(min=1, max=PAGE_LIMIT)),
             probatio.Optional("mode", default="latest"): probatio.In({"latest", "observations"}),
             probatio.Optional("extent_only", default=False): bool,
+            probatio.Optional("cam_trails", default=False): bool,
             probatio.Optional("live", default=False): bool,
             probatio.Optional("bounds"): probatio.ExactSequence((
                 probatio.All(probatio.Coerce(float), probatio.Range(min=-180, max=180)),

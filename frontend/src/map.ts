@@ -1,6 +1,6 @@
-import { DomEvent, GridLayer, LatLngBoundsExpression, map as leafletMap, Map as LeafletMap, Point } from 'leaflet';
+import { DomEvent, GridLayer, LatLngBoundsExpression, layerGroup, LayerGroup, map as leafletMap, Map as LeafletMap, Point, polyline } from 'leaflet';
 import upstreamCss from 'leaflet/dist/leaflet.css';
-import { Bounds, Observation, Settings } from './contracts';
+import { Bounds, CamTrail, Observation, Settings } from './contracts';
 import { button, element } from './dom';
 import { closestLongitude, TrafficMarkers } from './map-markers';
 import { AuthenticatedTile, Basemap, createBasemap, tileTemplate } from './map-tiles';
@@ -67,6 +67,8 @@ export class TrafficMap {
   private readonly watcher = new ResizeObserver(() => this.mapView?.invalidateSize({ pan: true }));
   private mapView?: LeafletMap;
   private markers?: TrafficMarkers;
+  private trailLayer?: LayerGroup;
+  private trails: CamTrail[] = [];
   private rasterPane?: HTMLElement;
   private raster?: GridLayer;
   private basemap?: Basemap;
@@ -136,6 +138,7 @@ export class TrafficMap {
     this.rasterPane.classList.add('map-tiles');
     this.rasterPane.style.zIndex = '200';
     this.rasterPane.setAttribute('aria-hidden', 'true');
+    this.trailLayer = layerGroup().addTo(map);
     this.markers = new TrafficMarkers(map, points => this.refine(points), points => this.chosen(points));
     map.setView([clamp(this.view.latitude, -MAX_LAT, MAX_LAT), this.view.longitude], this.view.zoom);
     map.on('movestart', () => {
@@ -147,6 +150,7 @@ export class TrafficMap {
     this.watcher.observe(this.stage);
     this.replaceBasemap();
     this.drawMarkers();
+    this.drawTrails();
     this.syncZoom();
     this.viewportChanged();
     if (this.checkedLocationPermission || !window.isSecureContext || !navigator.permissions || !navigator.geolocation) return;
@@ -165,6 +169,9 @@ export class TrafficMap {
     this.wheelOrigin = undefined;
     this.raster?.remove();
     this.raster = undefined;
+    this.clearTrails();
+    this.trailLayer?.remove();
+    this.trailLayer = undefined;
     this.markers?.clear();
     this.markers = undefined;
     this.mapView?.off('moveend movestart');
@@ -183,7 +190,8 @@ export class TrafficMap {
 
   setPadding(padding: Padding): void { this.padding = padding; }
 
-  update(points: Observation[], clustered: boolean, truncated: boolean, extent?: Bounds, live = false): void {
+  update(points: Observation[], clustered: boolean, truncated: boolean, extent?: Bounds, live = false, trails: CamTrail[] = []): void {
+    this.trails = trails;
     this.points = points.filter(point => validCoordinates(point.latitude, point.longitude));
     this.clustered = clustered;
     this.truncated = truncated;
@@ -195,7 +203,13 @@ export class TrafficMap {
       else if (this.points.length) this.fitExtent(this.extentOfPoints(this.points));
     }
     this.drawMarkers();
+    this.drawTrails();
     this.drawMessages();
+  }
+
+  clearTrails(): void {
+    this.trails = [];
+    this.trailLayer?.clearLayers();
   }
 
   fitNextResult(): void {
@@ -304,6 +318,26 @@ export class TrafficMap {
 
   private drawMarkers(): void { this.markers?.update(this.points, this.clustered, this.truncated, this.live); }
 
+  private drawTrails(): void {
+    const layer = this.trailLayer;
+    const map = this.mapView;
+    if (!layer || !map) return;
+    layer.clearLayers();
+    const center = map.getCenter().lng;
+    for (const trail of this.trails) {
+      const paths = trail.segments.map(segment => {
+        let around = center;
+        return [...segment].reverse().map(([lat, lon]): [number, number] => {
+          around = closestLongitude(lon, around);
+          return [lat, around];
+        }).reverse();
+      });
+      // Leaflet's overlay pane places these paths above tiles and below markers.
+      polyline(paths, { interactive: false, className: 'cam-trail-outline', weight: 6, smoothFactor: 0 }).addTo(layer);
+      polyline(paths, { interactive: false, className: 'cam-trail', weight: 3, smoothFactor: 0 }).addTo(layer);
+    }
+  }
+
   private drawMessages(): void {
     if (this.locationNotice !== this.mapMessage.textContent) this.mapMessage.textContent = this.locationNotice;
     this.mapMessage.hidden = !this.locationNotice;
@@ -343,6 +377,7 @@ export class TrafficMap {
       this.saveView();
     }
     this.drawMarkers();
+    this.drawTrails();
     this.syncZoom();
     this.viewportChanged();
   }

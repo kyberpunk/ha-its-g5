@@ -332,3 +332,191 @@ class TestArchive(unittest.TestCase):
         self.assertEqual(self.archive.detail(old_failure)["payload"], captured)
         self.assertEqual(self.archive.detail(old_failure)["error"], "unrecognized_capture_trailer")
         self.assertTrue(all(row["signal_intersections"] for row in self.archive.query({"message_type": "SPATEM"})["items"]))
+
+    def test_cam_upgrade_preserves_captures_across_restarts_and_deletion(self):
+        frames = {label: payload for _, label, payload in fixtures()}
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:5]):
+            self.path = Path(self.directory.name) / "before_cam_motion.sqlite3"
+            self.open_archive()
+            records = [self.record(i, payload=payload) for i, payload in enumerate((
+                frames["cam"], frames["cam"] + bytes(8), frames["spatem"], frames["denm"],
+                frames["cam"], frames["cam"], b"broken", frames["cam"],
+            ), start=10)]
+            cam, partial, spat, denm, future, current, failed, fresh = self.archive.insert_many(records)
+            for packet_id, record, version in zip(
+                (cam, partial, spat, denm, future, current, failed), records,
+                ("1.0.2", "1.0.0", "1.0.1", "1.0.2", "2.0.0", "1.0.3", "1.0.2"),
+            ):
+                old = decode(record["payload"], include_tree=False)
+                old["references"] = [ref for ref in old["references"] if ref["kind"] != "cam_motion"]
+                self.archive.save_decode(packet_id, {**old, "version": version})
+            self.archive.close()
+
+        self.open_archive()
+        self.assertEqual(self.archive.stats()["packet_count"], len(records))
+        self.assertEqual(self.archive.receivers()[0]["packet_count"], len(records))
+        first, = self.archive.pending()
+        self.assertEqual(first["id"], fresh)
+        self.archive.save_decode(fresh, decode(first["payload"], include_tree=False))
+        first, = self.archive.pending(1)
+        self.assertEqual(first["id"], cam)
+        self.archive.save_decode(cam, decode(first["payload"], include_tree=False))
+        self.archive.close()
+        self.open_archive()
+        self.assertEqual([row["id"] for row in self.archive.pending()], [partial, spat])
+        self.archive.delete_range(12, 13)
+        self.assertFalse(self.archive.save_decode(spat, decode(frames["spatem"], include_tree=False)))
+        row, = self.archive.pending()
+        self.archive.save_decode(partial, decode(row["payload"], include_tree=False))
+        self.assertEqual(self.archive.pending(), [])
+        self.assertEqual(self.archive.stats()["packet_count"], len(records) - 1)
+        self.assertEqual(self.archive.receivers()[0]["packet_count"], len(records))
+        for packet_id, record in zip((cam, partial, spat, denm, future, current, failed, fresh), records):
+            if packet_id != spat:
+                archived = self.archive.detail(packet_id)
+                self.assertEqual(archived["payload"], record["payload"])
+                self.assertEqual(archived["received_us"], record["received_us"])
+        for packet_id in (cam, partial, fresh):
+            self.assertEqual([ref["kind"] for ref in self.archive.detail(packet_id)["references"]],
+                             ["cam_heading", "cam_motion"])
+
+    def test_cam_and_denm_summaries_follow_the_page_representative(self):
+        frames = {label: payload for _, label, payload in fixtures()}
+        records = [self.record(1772915200000000 + i, receiver, payload) for i, (receiver, payload) in enumerate((
+            ("north", frames["cam"]), ("north", frames["cam"] + bytes(8)), ("south", frames["cam"]),
+            ("north", frames["denm"]), ("north", frames["denm"]), ("north", frames["denm"]),
+        ))]
+        ids = self.archive.insert_many(records)
+        for packet_id, record in zip(ids, records):
+            result = decode(record["payload"], include_tree=False)
+            if packet_id == ids[0]:
+                result["references"] = [{"kind": "cam_heading", "degrees": 360}]
+            elif packet_id == ids[2]:
+                result["references"][0]["degrees"] = 0
+                result["references"][1]["speed_cms"] = 0
+            elif packet_id == ids[4]:
+                result["references"][0].update(sequence_number=78, cause_code=91, subcause_code=3)
+            elif packet_id == ids[5]:
+                result["references"][0].update(termination="isCancellation", cause_code=None, subcause_code=None)
+                result["locations"] = []
+            self.archive.save_decode(packet_id, result)
+
+        all_rows = {row["id"]: row for row in self.archive.query({})["items"]}
+        self.assertNotIn("cam", all_rows[ids[0]])
+        self.assertEqual(all_rows[ids[1]]["cam"], {"speed_cms": 650, "heading_deg": 81, "drive_direction": "forward"})
+        self.assertEqual(all_rows[ids[2]]["cam"]["speed_cms"], 0)
+        self.assertEqual(all_rows[ids[3]]["denm"]["valid_until_us"], 1772915315000000)
+        self.assertIsNone(all_rows[ids[5]]["denm"]["cause_code"])
+        self.assertIsNone(all_rows[ids[5]]["denm"]["valid_until_us"])
+        for row in self.archive.groups({})["items"]:
+            key = row["message_type"].lower()
+            self.assertEqual(row[key], all_rows[row["id"]][key])
+        for mode in ("latest", "observations"):
+            points = self.archive.map_points({}, mode=mode)["items"]
+            for point in points:
+                row = all_rows[point["packet_id"]]
+                key = row["message_type"].lower()
+                self.assertEqual(point.get(key), row.get(key))
+                self.assertEqual(point["heading"], row.get("cam", {}).get("heading_deg"))
+            self.assertIn(ids[4], [point["packet_id"] for point in points])
+            self.assertEqual(ids[3] in [point["packet_id"] for point in points], mode == "observations")
+
+    def test_cam_trails_follow_visible_anchors_and_keep_receivers_separate(self):
+        second = 1_000_000
+        base = 100 * second
+
+        def cam(time, lon, *, receiver="north", station=123, station_type=5):
+            return self.sample(base + time * second, receiver=receiver, station=station, station_type=station_type,
+                               locations=[{"role": "station", "latitude": 50, "longitude": lon}])
+
+        # Insertion order differs from time order, and a sample before the viewport is still useful.
+        cam(3, 14.001)
+        cam(1, 13.999)
+        cam(2, 14.000)
+        cam(1, 14.010, receiver="south")
+        cam(2, 14.011, receiver="south")
+        cam(1, 14.005, station=0)
+        cam(2, 14.006, station=0)
+        cam(1, 14.003, station=7, station_type=15)
+        cam(2, 14.004, station=7, station_type=15)
+        bounds = [14, 49, 14.02, 51]
+        for mode in ("latest", "observations"):
+            page = self.archive.map_points({}, bounds=bounds, mode=mode, cam_trails=True)
+            self.assertEqual([(t["receiver"], t["station_id"]) for t in page["trails"]],
+                             [("north", 123), ("north", 0), ("south", 123)])
+            self.assertEqual(page["trails"][0]["segments"], [[(50, 13.999), (50, 14.0), (50, 14.001)]])
+            self.assertFalse(page["trails_truncated"])
+
+        self.assertEqual(self.archive.map_points({}, bounds=bounds, mobile_since=base + 4 * second,
+                                                 cam_trails=True)["trails"], [])
+        paused = self.archive.map_points({"receiver": "north", "station_id": 123, "end_us": base + 3 * second},
+                                         bounds=bounds, cam_trails=True)
+        self.assertEqual(paused["trails"][0]["segments"], [[(50, 13.999), (50, 14.0)]])
+        historical = self.archive.map_points({"start_us": base + 2 * second}, bounds=bounds, cam_trails=True)
+        self.assertEqual(historical["trails"][0]["segments"], [[(50, 14.0), (50, 14.001)]])
+        # A later same-time packet outside this viewport cannot extend the displayed anchor.
+        cam(3, 14.0013)
+        visible = self.archive.map_points({"station_id": 123, "receiver": "north"}, mode="observations",
+                                          bounds=[14.0009, 49, 14.0011, 51], cam_trails=True)
+        self.assertEqual(visible["trails"][0]["segments"], [[(50, 13.999), (50, 14.0), (50, 14.001)]])
+
+    def test_cam_trail_splits_and_wraps(self):
+        def cam(time, lon, station_type=5):
+            positions = [] if lon is None else [{"role": "station", "latitude": 0, "longitude": lon}]
+            self.sample(time * 1_000_000, station_type=station_type, locations=positions)
+
+        cam(0, 179.9988)  # More than 30 seconds before the anchor.
+        cam(1, 179.999)
+        cam(2, 179.9997)
+        cam(3, -179.9997)
+        cam(4, -179.9997)
+        cam(9, -179.9996)  # Recent duplicate keeps this segment continuous.
+        cam(10, None)
+        cam(11, -179.9995)
+        cam(12, -179.9994)
+        cam(12, -179.99935)  # Conflicting same-time coordinates split the segment.
+        cam(13, -179.9993)
+        cam(14, -179.9992, station_type=6)
+        cam(15, -179.9991)
+        cam(16, 179)  # Implausible jump.
+        cam(17, 179.0001)
+        cam(26, 179.0002)  # Sender reappears after a gap.
+        cam(31, 179.0002)
+        cam(32, 179.0003)
+        trails = self.archive.map_points({}, bounds=[178, -10, -178, 10], cam_trails=True)["trails"]
+        self.assertEqual(trails[0]["segments"], [
+            [(0, 179.9997), (0, -179.9997), (0, -179.9996)],
+            [(0, -179.9995), (0, -179.9994)],
+            [(0, -179.99935), (0, -179.9993)],
+            [(0, 179), (0, 179.0001)],
+            [(0, 179.0002), (0, 179.0003)],
+        ])
+
+    def test_cam_trail_caps_and_disabled_queries(self):
+        def cam(time, station, lon):
+            return self.sample(time, station=station, station_type=5,
+                               locations=[{"role": "station", "latitude": 50, "longitude": lon}])
+
+        for station in range(21):
+            cam(0, station, 14)
+            cam(1_000_000 + station, station, 14.0001)
+        for point in range(300):
+            cam(1_000_100 + point, 20, 14.0001 + point * 0.0000001)
+
+        bounds = [13, 49, 15, 51]
+        statements = []
+        self.archive._db.set_trace_callback(statements.append)
+        self.addCleanup(self.archive._db.set_trace_callback, None)
+        for options in ({"bounds": bounds}, {"cam_trails": True},
+                        {"cam_trails": True, "bounds": bounds, "extent_only": True}):
+            self.assertNotIn("trails", self.archive.map_points({}, **options))
+        self.assertEqual(self.archive.map_points({"message_type": "DENM"}, bounds=bounds, cam_trails=True)["trails"], [])
+        self.assertFalse(any("LEFT JOIN locations l ON" in sql for sql in statements))
+        page = self.archive.map_points({}, bounds=bounds, cam_trails=True)
+        self.assertEqual(len([s for s in statements if "LEFT JOIN locations l ON" in s]), 20)
+        self.assertEqual(len(page["trails"]), 20)
+        self.assertTrue(page["trails_truncated"])
+        self.assertFalse(page["truncated"])
+        self.assertNotIn(0, [t["station_id"] for t in page["trails"]])
+        self.assertTrue(self.archive.map_points({"station_id": 20}, bounds=bounds, cam_trails=True)["trails_truncated"])
+        self.assertFalse(self.archive.map_points({"station_id": 0}, bounds=bounds, cam_trails=True)["trails_truncated"])

@@ -22,7 +22,7 @@ _KIND_SETTINGS = {
     "mobile": "native_map_mobile",
 }
 _KIND_ORDER = {"hazard": 0, "rsu": 1, "intersection": 1, "mobile": 2}
-_MOBILE_STATION_TYPES = frozenset(range(1, 12))
+MOBILE_STATION_TYPES = frozenset(range(1, 12))
 _MAX_CANDIDATES = {"hazard": 4096, "rsu": 1024, "intersection": 1024, "mobile": 1024}
 _INFRA_CONFLICT_METERS = 150
 
@@ -75,24 +75,35 @@ def allow_topic(settings, row):
     )
 
 
+def denm_times(row, reference):
+    """Return a consistent detection/update interval in Unix microseconds."""
+    detection = its_time_us(reference.get("detection_time"))
+    event_time = its_time_us(reference.get("reference_time"))
+    if detection is None or event_time is None or not detection <= event_time <= row["received_us"] + MAX_FUTURE_US:
+        return None, None
+    return detection, event_time
+
+
+def denm_valid_until(reference):
+    duration = reference.get("validity_duration")
+    if reference.get("termination") is None and _integer(duration, MAX_DENM_DURATION):
+        return its_time_us(reference["detection_time"] + duration * 1000)
+    return None
+
+
 def event_marker(row, reference, location):
     """Read the action state before deciding whether it has a publishable location."""
     origin, sequence = reference.get("originating_station_id"), reference.get("sequence_number")
     if not _integer(origin, 0xFFFFFFFF) or not _integer(sequence, 0xFFFF):
         return None
-    detection = its_time_us(reference.get("detection_time"))
-    event_time = its_time_us(reference.get("reference_time"))
-    received_us = row["received_us"]
-    if detection is None or event_time is None or not detection <= event_time <= received_us + MAX_FUTURE_US:
+    detection, event_time = denm_times(row, reference)
+    if detection is None:
         return None
-    termination = reference.get("termination")
-    duration = reference.get("validity_duration")
-    terminated = termination in ("isCancellation", "isNegation")
+    received_us = row["received_us"]
+    terminated = reference.get("termination") in ("isCancellation", "isNegation")
     # Keep a state without a publishable validity/position long enough to supersede
     # a preceding alert. Active markers always use their protocol expiry.
-    valid = termination is None and _integer(duration, MAX_DENM_DURATION)
-    protocol_expiry = its_time_us(reference["detection_time"] + duration * 1000) if valid else 0
-    protocol_expiry = protocol_expiry or 0
+    protocol_expiry = denm_valid_until(reference) or 0
     position = _coordinates(location) if protocol_expiry > received_us else None
     expires_us = protocol_expiry if position is not None else event_time + DAY_US
     return Marker("hazard", f"{origin}:{sequence}", received_us, row["id"], expires_us, position,
@@ -110,7 +121,7 @@ def _project(row, result, settings):
     infrastructure_us = min(settings["native_map_infrastructure_days"] * DAY_US, retention)
     if message == "CAM" and _integer(station, 0xFFFFFFFF):
         station_type = result.get("station_type")
-        kind = "rsu" if station_type == 15 else "mobile" if station_type in _MOBILE_STATION_TYPES else None
+        kind = "rsu" if station_type == 15 else "mobile" if station_type in MOBILE_STATION_TYPES else None
         location = next((item for item in locations if item["role"] == "station"), None)
         if kind and settings[_KIND_SETTINGS[kind]] and (position := _coordinates(location)) is not None:
             life = infrastructure_us if kind == "rsu" else settings["native_map_mobile_minutes"] * 60 * SECOND_US
@@ -143,7 +154,7 @@ def _project(row, result, settings):
                 yield marker
 
 
-def _distance_squared(left, right):
+def distance_squared(left, right):
     """Approximate local separation, including a longitude wrap at the antimeridian."""
     lat_a, lon_a = left
     lat_b, lon_b = right
@@ -218,7 +229,7 @@ def _check_conflict(marker, previous):
         mobile = newer.kind == "mobile"
         close_in_time = newer.received_us - older.received_us < 5 * SECOND_US
         threshold = 500 if mobile else _INFRA_CONFLICT_METERS
-        if (not mobile or close_in_time) and _distance_squared(older.position, newer.position) > threshold**2:
+        if (not mobile or close_in_time) and distance_squared(older.position, newer.position) > threshold**2:
             until = max(until, older.expires_us)
     return replace(newer, ambiguous_until_us=until)
 

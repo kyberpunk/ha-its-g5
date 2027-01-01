@@ -5,15 +5,29 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 
 from .const import PAGE_LIMIT
-from .native_locations import DAY_US, SECOND_US, Locations
+from .message_summary import message_summary
+from .native_locations import DAY_US, MOBILE_STATION_TYPES, SECOND_US, Locations, distance_squared
 
-_NEEDS_DECODE_REFRESH = """
+_TRAIL_SENDERS = 20
+_TRAIL_SAMPLES = 300
+_TRAIL_WINDOW_US = 30 * SECOND_US
+_TRAIL_GAP_US = 5 * SECOND_US
+
+_V5_DECODE_REFRESH = """
     version IN ('1.0.0', '1.0.1') AND (
         (message_type = 'SPATEM' AND state IN ('complete', 'partial'))
         OR (state = 'malformed' AND error = 'unexpected_frame_trailer')
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V5_DECODE_REFRESH}) OR (
+        version IN ('1.0.0', '1.0.1', '1.0.2')
+        AND message_type = 'CAM' AND state IN ('complete', 'partial')
     )
 """
 
@@ -146,6 +160,10 @@ _MIGRATIONS = (
     WHERE state = 'malformed' AND error = 'unexpected_frame_trailer' AND version = '1.0.0';
     """,
     f"""
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V5_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
@@ -329,6 +347,33 @@ def _coordinates(latitude, longitude):
         and -90 <= latitude <= 90
         and -180 <= longitude <= 180
     )
+
+
+def _trail_segments(samples, station_type):
+    """Split sampled positions in reception order before removing duplicate points."""
+    segments = []
+    segment = []
+    previous_time = None
+    for sample in samples:
+        position = sample["latitude"], sample["longitude"]
+        usable = sample["station_type"] == station_type and _coordinates(*position)
+        time = sample["received_us"]
+        distance = distance_squared(segment[-1], position) if segment and usable else math.inf
+        if segment:
+            elapsed = time - previous_time
+            # A position is continuous within 30 m plus 100 m/s between receptions.
+            if elapsed > _TRAIL_GAP_US or distance > (30 + 100 * elapsed / SECOND_US) ** 2 or (
+                elapsed == 0 and distance > 0
+            ):
+                if len(segment) > 1:
+                    segments.append(segment)
+                segment = []
+        if usable and (not segment or distance > 0):
+            segment.append(position)
+        previous_time = time
+    if len(segment) > 1:
+        segments.append(segment)
+    return segments
 
 
 def _where(filters):
@@ -570,7 +615,9 @@ class Archive:
             FROM packets p WHERE {where}
             ORDER BY p.received_us DESC, p.id DESC LIMIT ?
             """, (*args, limit + 1))
-        return _page(_unpack_signals(rows), limit)
+        page = _page(_unpack_signals(rows), limit)
+        self._summaries(page["items"], "id")
+        return page
 
     def groups(self, filters, limit=100, cursor=None):
         limit = _limit(limit)
@@ -597,7 +644,9 @@ class Archive:
             ORDER BY page.received_us DESC, page.id DESC
             """, (*args, *(cursor or ()), limit + 1),
         )
-        return _page(_unpack_signals(rows), limit)
+        page = _page(_unpack_signals(rows), limit)
+        self._summaries(page["items"], "id")
+        return page
 
     def stations(self, filters, limit=100, cursor=None):
         limit = _limit(limit)
@@ -633,7 +682,8 @@ class Archive:
             row["position"] = json.loads(row["position"]) if row["position"] else None
         return _page(rows, limit)
 
-    def map_points(self, filters, limit=500, mode="latest", bounds=None, extent_only=False, mobile_since=None):
+    def map_points(self, filters, limit=500, mode="latest", bounds=None, extent_only=False, mobile_since=None,
+                   cam_trails=False):
         """Return recent direct and unambiguous historically derived observations."""
         if mode not in ("latest", "observations"):
             raise ValueError("Choose a known map mode.")
@@ -690,8 +740,6 @@ class Archive:
             SELECT total, has_locations, has_positions, packet_id, received_us, receiver, station_id, station_type, message_type,
                 security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id,
                 denm_origin, denm_sequence, CASE WHEN packet_id IS NOT NULL THEN {marker_key} END AS marker_key,
-                (SELECT json_extract(r.fields, '$.degrees') FROM packet_references r
-                 WHERE r.packet_id = page.packet_id AND r.kind = 'cam_heading' LIMIT 1) AS heading,
                 {signals}
             FROM counts LEFT JOIN page ON 1
             ORDER BY received_us DESC, packet_id DESC, ordinal
@@ -703,8 +751,54 @@ class Archive:
         for row in rows:
             del row["total"], row["has_locations"], row["has_positions"]
             row["derived"] = bool(row["derived"])
-        return {"items": _unpack_signals(rows), "truncated": total > limit, "total": total,
-                "has_locations": has_locations, "has_positions": has_positions}
+        self._summaries(rows, "packet_id")
+        for row in rows:
+            row["heading"] = row.get("cam", {}).get("heading_deg")
+        result = {"items": _unpack_signals(rows), "truncated": total > limit, "total": total,
+                  "has_locations": has_locations, "has_positions": has_positions}
+        if cam_trails and bounds is not None:
+            result["trails"], result["trails_truncated"] = self._cam_trails(filters, rows)
+        return result
+
+    def _cam_trails(self, filters, points):
+        anchors = {}
+        for point in points:
+            if (point["message_type"] == "CAM" and point["role"] == "station"
+                    and point["station_id"] is not None and point["station_type"] in MOBILE_STATION_TYPES):
+                anchors.setdefault((point["receiver"], point["station_id"]), point)
+        truncated = len(anchors) > _TRAIL_SENDERS
+        trails = []
+        for (receiver, station_id), anchor in list(anchors.items())[:_TRAIL_SENDERS]:
+            since = max(filters.get("start_us") or 0, anchor["received_us"] - _TRAIL_WINDOW_US)
+            where, args = _where({
+                **filters, "message_type": "CAM", "receiver": receiver, "station_id": station_id, "start_us": since,
+            })
+            samples = self._rows(f"""
+                SELECT p.received_us, p.station_type, l.latitude, l.longitude
+                FROM packets p INDEXED BY packets_station_time
+                LEFT JOIN locations l ON l.packet_id = p.id AND l.role = 'station'
+                WHERE {where} AND (p.received_us, p.id) <= (?, ?)
+                ORDER BY p.received_us DESC, p.id DESC LIMIT ?
+                """, (*args, anchor["received_us"], anchor["packet_id"], _TRAIL_SAMPLES + 1))
+            truncated |= len(samples) > _TRAIL_SAMPLES
+            segments = _trail_segments(reversed(samples[:_TRAIL_SAMPLES]), anchor["station_type"])
+            if segments:
+                trails.append({"receiver": receiver, "station_id": station_id, "segments": segments})
+        return trails, truncated
+
+    def _summaries(self, rows, id_key):
+        ids = {row[id_key] for row in rows if row["message_type"] in ("CAM", "DENM")}
+        if not ids:
+            return
+        references = defaultdict(list)
+        for packet_id, fields in self._db.execute(f"""
+            SELECT packet_id, fields FROM packet_references
+            WHERE packet_id IN ({', '.join('?' for _ in ids)})
+            AND kind IN ('cam_heading', 'cam_motion', 'denm_action')
+            """, tuple(ids)):
+            references[packet_id].append(json.loads(fields))
+        for row in rows:
+            row.update(message_summary(row, references.get(row[id_key], ())))
 
     def _rows(self, statement, params=()):
         return [dict(row) for row in self._db.execute(statement, params)]
