@@ -113,6 +113,8 @@ CAM (Cooperative Awareness Message) reports show the station type, reported spee
 
 To see short CAM trajectories, open **Map → Filters**, check **CAM trails**, then choose **Apply filters**. This optional layer starts off on each new panel session and works in both map modes. It links up to 30 seconds of reported positions before the newest visible CAM from each receiver and station ID. Explorer draws up to 20 trails using at most 300 samples per sender. Gaps over five seconds, missing positions, type changes and implausible jumps break a trail. Station IDs can change or be reused, so treat these lines as short sequences of observations.
 
+![CAM trails on the Explorer map in Brno with a selected bus reporting 37 km/h and an easterly heading](docs/screenshots/cam-trails.png)
+
 ### Explore intersections and signal phases
 
 MAPEM describes an intersection’s lanes and their connections. **Messages**, the packet drawer and map reports show layout counts. **Inspect packet → Intersection layout** lists each lane, its reported destinations and any signal groups. When a report contains several intersections, use the entry selector. Select a single MAPEM map marker or use **Show layout** in the shared report sheet. The main map draws that layout at zoom 17 and above. Use **Zoom to lanes** to center it.
