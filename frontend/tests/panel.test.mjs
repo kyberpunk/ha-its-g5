@@ -62,9 +62,16 @@ const status = { recording: true, storage_bytes: 4096, free_bytes: 102400, recei
 const observation = { ...packet.locations[0], packet_id: packet.id, received_us: packet.received_us, receiver: packet.receiver,
   message_type: packet.message_type, station_id: packet.station_id, security: packet.security };
 const intersection = { ...observation, packet_id: '3', message_type: 'MAPEM', role: 'intersection', intersection_id: 42 };
-const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, role: 'intersection', derived: true, source_packet_id: '3' };
+const signalReports = [
+  { intersection_id: 42, region: 3, groups: [{ group: 2, phase: 'protected-Movement-Allowed' }, { group: 1, phase: 'stop-And-Remain' }] },
+  { intersection_id: 43, region: 3, groups: [{ group: 1, phase: 'dark' }] },
+];
+const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, role: 'intersection', derived: true,
+  source_packet_id: '3', signal_intersections: signalReports.slice(0, 1) };
+const signalPacket = { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing',
+  signal_intersections: signalReports };
 const hazard = { ...observation, packet_id: '5', message_type: 'DENM', longitude: 14.49, role: 'event', denm_origin: 11, denm_sequence: 4 };
-const points = scenario.has('positionless') ? [] : scenario.has('roles') ? [derived, hazard] : [observation, intersection];
+const points = scenario.has('positionless') ? [] : scenario.has('roles') || scenario.has('signals') ? [derived, hazard] : [observation, intersection];
 if (scenario.has('wide')) {
   for (let index = 0; index < 501; index++) points.push({ ...observation, packet_id: String(100 + index) });
   points.push({ ...intersection, packet_id: '25', latitude: 48.21, longitude: 16.37 });
@@ -99,8 +106,8 @@ const hass = {
         return { items: visible.slice(0, request.limit), total: visible.length, truncated: visible.length > request.limit,
           has_locations: selected.length > 0, has_positions: selected.length > 0 };
       }
-      case 'its_g5/groups': return { items: [group, positionless] };
-      case 'its_g5/list': return { items: request.filters.station_id === 7 ? [packet] : [packet, positionless] };
+      case 'its_g5/groups': return { items: scenario.has('signals') ? [{ ...group, ...signalPacket }] : [group, positionless] };
+      case 'its_g5/list': return { items: scenario.has('signals') ? [signalPacket] : request.filters.station_id === 7 ? [packet] : [packet, positionless] };
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/detail':
         if (request.packet_id === packet.id) return packet;
@@ -480,6 +487,39 @@ test('derived positions link to source geometry and DENM reports open their acti
     await page.getByRole('navigation').getByRole('button', { name: 'Map', exact: true }).click();
     await page.waitForFunction(count => window.requests.slice(count).some(request => request.type === 'its_g5/map' && request.bounds), requestCount);
     assert.deepEqual(center(await currentViewport(page)), center(viewport));
+    await page.close();
+  });
+});
+
+test('SPATEM summaries stay compact in rows and scope map phases to the selected intersection', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto(url + '?grid&signals');
+    await page.getByRole('button', { name: /Derived from MAPEM.*SPATEM/ }).click();
+    const marker = page.getByRole('region', { name: 'Intersection 42' });
+    const mapSummary = marker.locator('.signal-groups > summary');
+    await mapSummary.getByText('2 reported groups', { exact: true }).waitFor();
+    await mapSummary.getByText('1 stop', { exact: true }).waitFor();
+    await mapSummary.getByText('1 green', { exact: true }).waitFor();
+    await marker.getByText('Group 2 · Protected green', { exact: true }).waitFor({ state: 'hidden' });
+    await mapSummary.click();
+    await marker.getByText('Group 2 · Protected green', { exact: true }).waitFor();
+    assert.equal(await marker.getByText('Intersection 43 · Region 3', { exact: true }).count(), 0);
+
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages', exact: true }).click();
+    const grouped = page.locator('.group-head .signal-groups');
+    const summary = grouped.locator('summary');
+    await summary.getByText('3 reported groups', { exact: true }).waitFor();
+    await summary.getByText('1 dark', { exact: true }).waitFor();
+    await summary.click();
+    await grouped.getByText('Intersection 43 · Region 3', { exact: true }).waitFor();
+    const requests = await page.evaluate(() => window.requests.length);
+    await page.evaluate(() => window.invalidate('packets'));
+    await page.waitForFunction(count => window.requests.slice(count).some(request => request.type === 'its_g5/groups'), requests);
+    await grouped.getByText('Group 1 · dark', { exact: true }).waitFor();
+    assert.equal(await grouped.getAttribute('open'), '');
+    await page.getByRole('button', { name: 'Individual', exact: true }).click();
+    await page.locator('.packet-row .signal-groups summary').getByText('3 reported groups', { exact: true }).waitFor();
     await page.close();
   });
 });

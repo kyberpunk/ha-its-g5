@@ -10,6 +10,13 @@ from pathlib import Path
 from .const import PAGE_LIMIT
 from .native_locations import DAY_US, SECOND_US, Locations
 
+_NEEDS_DECODE_REFRESH = """
+    version IN ('1.0.0', '1.0.1') AND (
+        (message_type = 'SPATEM' AND state IN ('complete', 'partial'))
+        OR (state = 'malformed' AND error = 'unexpected_frame_trailer')
+    )
+"""
+
 _MIGRATIONS = (
     """
     CREATE TABLE receivers (
@@ -138,6 +145,9 @@ _MIGRATIONS = (
     UPDATE packets SET state = 'pending', error = NULL, version = NULL, summary = NULL
     WHERE state = 'malformed' AND error = 'unexpected_frame_trailer' AND version = '1.0.0';
     """,
+    f"""
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
+    """,
 )
 
 _INSERT_PACKET = """
@@ -169,6 +179,29 @@ _PACKET_COLUMNS = (
     "capture_clock", "capture_origin", "receiver_latitude", "receiver_longitude", *_DECODE_COLUMNS,
 )
 _P_PUBLIC = ", ".join(f"p.{column}" for column in _PACKET_COLUMNS)
+
+
+def _signal_intersections(packet_id, message_type, matching=""):
+    return f"""
+        CASE WHEN {message_type} = 'SPATEM' THEN (
+            SELECT json_group_array(json_object(
+                'intersection_id', r.intersection_id, 'region', r.region, 'groups', r.fields -> '$.signal_states'
+            ) ORDER BY r.ordinal)
+            FROM packet_references r
+            WHERE r.packet_id = {packet_id} AND r.kind = 'intersection'
+                AND r.fields -> '$.signal_states' IS NOT NULL {matching}
+        ) END AS signal_intersections
+    """
+
+
+def _unpack_signals(rows):
+    for row in rows:
+        if reports := row.pop("signal_intersections", None):
+            reports = json.loads(reports)
+            if reports:
+                row["signal_intersections"] = reports
+    return rows
+
 
 _MAP_OBSERVATIONS = """
     direct AS (
@@ -423,9 +456,12 @@ class Archive:
         return rows
 
     def pending(self, limit=100):
-        return self._rows(
-            "SELECT id, receiver, topic, received_us, payload, state FROM packets WHERE state = 'pending' ORDER BY id LIMIT ?",
-            (_limit(limit),),
+        """Decode new captures first, then refresh older records in bounded batches."""
+        limit = _limit(limit)
+        select = "SELECT id, receiver, topic, received_us, payload, state FROM packets WHERE"
+        received = self._rows(f"{select} state = 'pending' ORDER BY id LIMIT ?", (limit,))
+        return received or self._rows(
+            f"{select} {_NEEDS_DECODE_REFRESH} ORDER BY id LIMIT ?", (limit,),
         )
 
     def save_decode(self, packet_id, result):
@@ -529,11 +565,12 @@ class Archive:
         if cursor is not None:
             where += " AND (p.received_us, p.id) < (?, ?)"
             args.extend(cursor)
-        return _page(self._rows(f"""
-            SELECT {_P_PUBLIC} FROM packets p WHERE {where}
+        rows = self._rows(f"""
+            SELECT {_P_PUBLIC}, {_signal_intersections('p.id', 'p.message_type')}
+            FROM packets p WHERE {where}
             ORDER BY p.received_us DESC, p.id DESC LIMIT ?
-            """, (*args, limit + 1)), limit,
-        )
+            """, (*args, limit + 1))
+        return _page(_unpack_signals(rows), limit)
 
     def groups(self, filters, limit=100, cursor=None):
         limit = _limit(limit)
@@ -554,12 +591,13 @@ class Archive:
                 SELECT * FROM ranked WHERE rank = 1 {boundary}
                 ORDER BY received_us DESC, id DESC LIMIT ?
             )
-            SELECT {_P_PUBLIC}, page.count, page.first_received_us, page.received_us AS last_received_us
+            SELECT {_P_PUBLIC}, {_signal_intersections('p.id', 'p.message_type')},
+                page.count, page.first_received_us, page.received_us AS last_received_us
             FROM page JOIN packets p ON p.id = page.id
             ORDER BY page.received_us DESC, page.id DESC
             """, (*args, *(cursor or ()), limit + 1),
         )
-        return _page(rows, limit)
+        return _page(_unpack_signals(rows), limit)
 
     def stations(self, filters, limit=100, cursor=None):
         limit = _limit(limit)
@@ -638,6 +676,10 @@ class Archive:
             viewport = f"latitude BETWEEN ? AND ? AND {longitude}"
             args.extend((south, north, west, east))
         marker_key = "marker_key" if latest else "json_array(packet_id, ordinal)"
+        signals = _signal_intersections("page.packet_id", "page.message_type", """
+            AND r.intersection_id IS page.intersection_id AND r.region IS page.region
+            AND (page.derived = 0 OR r.ordinal = page.ordinal)
+        """)
         rows = self._rows(common + f"""
             , visible AS (SELECT * FROM eligible WHERE {viewport}), page AS (
                 SELECT * FROM visible ORDER BY received_us DESC, packet_id DESC, ordinal LIMIT ?
@@ -649,7 +691,8 @@ class Archive:
                 security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id,
                 denm_origin, denm_sequence, CASE WHEN packet_id IS NOT NULL THEN {marker_key} END AS marker_key,
                 (SELECT json_extract(r.fields, '$.degrees') FROM packet_references r
-                 WHERE r.packet_id = page.packet_id AND r.kind = 'cam_heading' LIMIT 1) AS heading
+                 WHERE r.packet_id = page.packet_id AND r.kind = 'cam_heading' LIMIT 1) AS heading,
+                {signals}
             FROM counts LEFT JOIN page ON 1
             ORDER BY received_us DESC, packet_id DESC, ordinal
             """, (*args, limit))
@@ -660,7 +703,7 @@ class Archive:
         for row in rows:
             del row["total"], row["has_locations"], row["has_positions"]
             row["derived"] = bool(row["derived"])
-        return {"items": rows, "truncated": total > limit, "total": total,
+        return {"items": _unpack_signals(rows), "truncated": total > limit, "total": total,
                 "has_locations": has_locations, "has_positions": has_positions}
 
     def _rows(self, statement, params=()):

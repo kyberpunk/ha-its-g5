@@ -142,6 +142,27 @@ class TestArchive(unittest.TestCase):
         self.assertTrue(self.archive.map_points({}, limit=1, mode="observations")["truncated"])
         self.assertEqual([point["packet_id"] for point in self.archive.map_points({})["items"]], [event, late])
 
+    def test_signal_reports_are_scoped_to_the_packet_and_map_intersection(self):
+        stops = [{"group": 1, "phase": "stop-And-Remain"}]
+        greens = [{"group": 1, "phase": "protected-Movement-Allowed"}]
+        reports = [{"region": 3, "intersection_id": key, "groups": groups}
+                   for key, groups in ((21, stops), (22, greens), (23, stops))]
+        self.sample(10, station=100, message="MAPEM", locations=[
+            {"role": "intersection", "region": 3, "intersection_id": key, "revision": 4,
+             "latitude": 50 + key / 100, "longitude": 14}
+            for key in (21, 22)
+        ])
+        self.sample(20, message="SPATEM", references=[
+            {"kind": "intersection", "region": report["region"], "intersection_id": report["intersection_id"],
+             "revision": 4, "signal_states": report["groups"]} for report in reports
+        ])
+        filters = {"message_type": "SPATEM"}
+        self.assertEqual(self.archive.query(filters)["items"][0]["signal_intersections"], reports)
+        self.assertEqual(self.archive.groups(filters)["items"][0]["signal_intersections"], reports)
+        points = self.archive.map_points(filters)["items"]
+        self.assertEqual({point["intersection_id"]: point["signal_intersections"] for point in points},
+                         {21: [reports[0]], 22: [reports[1]]})
+
     def test_map_extent_includes_matches_beyond_cap_and_wraps_at_antimeridian(self):
         farthest = self.sample(1, locations=[{"role": "station", "latitude": 51, "longitude": -175}])
         for time in range(2, 503):
@@ -282,3 +303,32 @@ class TestArchive(unittest.TestCase):
         self.archive.close()
         self.open_archive()
         self.assertEqual(self.archive.pending(), [])
+
+    def test_signal_upgrade_refreshes_old_rows_after_new_captures(self):
+        frames = {label: payload for _, label, payload in fixtures()}
+        spat = frames["spatem"]
+        captured = spat + bytes(range(12))
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:4]):
+            self.path = Path(self.directory.name) / "before_signal_states.sqlite3"
+            self.open_archive()
+            old_spat, old_failure = self.archive.insert_many((self.record(10, payload=spat), self.record(20, payload=captured)))
+            previous = decode(spat)
+            for reference in previous["references"]:
+                reference.pop("signal_states")
+            self.archive.save_decode(old_spat, {**previous, "version": "1.0.1"})
+            self.archive.save_decode(old_failure, {"state": "malformed", "error": "unexpected_frame_trailer", "version": "1.0.1"})
+            self.archive.close()
+
+        self.open_archive()
+        self.assertEqual(self.archive.detail(old_spat)["state"], "complete")
+        fresh, = self.archive.insert_many([self.record(30)])
+        self.assertEqual([row["id"] for row in self.archive.pending()], [fresh])
+        self.archive.save_decode(fresh, decode(self.record(30)["payload"]))
+        refresh = self.archive.pending()
+        self.assertEqual([row["id"] for row in refresh], [old_spat, old_failure])
+        for row in refresh:
+            self.archive.save_decode(row["id"], decode(row["payload"], include_tree=False))
+        self.assertEqual(self.archive.pending(), [])
+        self.assertEqual(self.archive.detail(old_failure)["payload"], captured)
+        self.assertEqual(self.archive.detail(old_failure)["error"], "unrecognized_capture_trailer")
+        self.assertTrue(all(row["signal_intersections"] for row in self.archive.query({"message_type": "SPATEM"})["items"]))

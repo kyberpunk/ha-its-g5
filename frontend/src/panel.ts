@@ -4,6 +4,7 @@ import { duration, errorText, identifier, localInput, localTime, messageTypes } 
 import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
 import { settingsView, updateNativeSummary } from './settings-view';
+import { signalGroups } from './signal-groups';
 import { enumText, t } from './strings';
 import { SurfaceHistory } from './surfaces';
 import css from './styles.css';
@@ -793,7 +794,8 @@ class ItsG5Panel extends HTMLElement {
     const coordinates = `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
     const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
-      element('p', { text: subtitle }), element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }));
+      element('p', { text: subtitle }), element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
+      signalGroups(point.signal_intersections));
     const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
     const source = point.source_packet_id;
     if (source != null && point.derived) actions.append(button(t('sourceMapem'), () => this.openPacket(source)));
@@ -827,7 +829,14 @@ class ItsG5Panel extends HTMLElement {
       });
       entries.push(element('div', { className: 'more' }, next));
     }
+    const openSignals = new Set([...this.list.querySelectorAll<HTMLDetailsElement>('details[data-signal-row][open]')]
+      .map(report => report.dataset.signalRow));
+    const focusedSignal = this.root.activeElement?.closest<HTMLElement>('details[data-signal-row]')?.dataset.signalRow;
     this.list.replaceChildren(...entries);
+    for (const report of this.list.querySelectorAll<HTMLDetailsElement>('details[data-signal-row]')) {
+      report.open = openSignals.has(report.dataset.signalRow);
+      if (focusedSignal && focusedSignal === report.dataset.signalRow) report.querySelector('summary')?.focus({ preventScroll: true });
+    }
   }
 
   private packetRow(packet: Packet): HTMLElement {
@@ -848,7 +857,9 @@ class ItsG5Panel extends HTMLElement {
     const inspect = button(t('open'), () => this.openPacket(packet.id), 'quiet');
     inspect.setAttribute('aria-label', `${t('open')} ${id}`);
     return element('article', { className: 'packet-row' }, choose, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }),
-      element('div', { className: 'row-body' }, element('strong', { text: packet.summary || label }), element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` })),
+      element('div', { className: 'row-body' }, element('strong', { text: packet.summary || label }),
+        element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
+        signalGroups(packet.signal_intersections, id)),
       element('span', { className: 'chip', text: enumText(packet.state) }), inspect);
   }
 
@@ -886,7 +897,8 @@ class ItsG5Panel extends HTMLElement {
     const label = `${this.receiver(row.receiver)} · ${t('station')} ${row.station_id}`;
     const head = element('div', { className: 'group-head' }, element('span', { className: 'packet-type', text: row.message_type || t('unknown') }),
       element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: row.summary || '' }),
-        element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) })),
+        element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),
+        signalGroups(row.signal_intersections, key)),
       element('span', { className: 'chip', text: `${t('count')} ${row.count}` }));
     const expansion = element('div', { className: 'group-expansion' });
     const show = button(t('showGroup'), () => {

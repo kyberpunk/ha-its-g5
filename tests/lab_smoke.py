@@ -231,7 +231,8 @@ async def exercise(http, token, owner, session, entry_id):
     run = secrets.token_hex(4)
     receivers = [f"front-{run}", f"rear-{run}"]
     started = time.time_ns() // 1000
-    frames = fixtures()
+    frames = [(receiver, label, payload + bytes(range(12)) if label == "spatem" else payload)
+              for receiver, label, payload in fixtures()]
     original_cam = next(payload for _, label, payload in frames if label == "cam")
     frames.insert(0, ("front", "cam-with-capture-trailer", original_cam + bytes(range(8))))
     expected = []
@@ -310,6 +311,11 @@ async def exercise(http, token, owner, session, entry_id):
     extent = await owner.call("its_g5/map", filters=filters, mode="observations", extent_only=True, limit=1)
     assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
+    assert spatem["error"] == "unrecognized_capture_trailer", spatem
+    expected_signal = [{"intersection_id": 2501, "region": 3,
+                        "groups": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
+    assert spatem["signal_intersections"] == expected_signal, spatem
+    assert next(point for point in observations["items"] if point["packet_id"] == spatem["id"])["signal_intersections"] == expected_signal
     mapem = next(row for row in rows if row["message_type"] == "MAPEM")
     spatem_detail = await owner.call("its_g5/detail", packet_id=spatem["id"])
     assert any(point.get("derived") and point["source_packet_id"] == mapem["id"]

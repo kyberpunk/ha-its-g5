@@ -73,7 +73,8 @@ def test_map_event_and_requestor_provenance(samples):
     spat = decode(samples["spatem"])
     assert spat["locations"] == []
     assert spat["references"] == [{"kind": "intersection", "region": 3, "intersection_id": 2501,
-                                     "revision": 4, "signal_groups": [1]}]
+                                     "revision": 4, "signal_groups": [1],
+                                     "signal_states": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
     srem = decode(samples["srem"])
     assert srem["locations"][0]["role"] == "station"
     ssem = decode(samples["ssem"])
@@ -192,9 +193,10 @@ def test_truncation_protocol_mismatch_and_unexpected_trailers(samples):
 
 
 @pytest.mark.parametrize("kind", ["cam", "denm", "mapem", "spatem", "signed-digest"])
-def test_eight_byte_capture_trailer_keeps_the_bounded_message(samples, kind):
+@pytest.mark.parametrize("trailer_length", [8, 12])
+def test_capture_trailer_keeps_the_bounded_message(samples, kind, trailer_length):
     frame_bytes = samples[kind]
-    trailer = bytes(range(8))
+    trailer = bytes(range(trailer_length))
     original = decode(frame_bytes)
     result = decode(frame_bytes + trailer)
     assert (result["state"], result["error"]) == ("partial", "unrecognized_capture_trailer")
@@ -203,6 +205,26 @@ def test_eight_byte_capture_trailer_keeps_the_bounded_message(samples, kind):
     assert result["frame_length"] == len(frame_bytes)
     assert _index_tree(result["tree"])["captureTrailer"]["value"] == trailer.hex()
     assert decode(frame_bytes + trailer, include_tree=False) == {**result, "tree": []}
+
+
+def test_spatem_reports_the_first_phase_per_group_and_keeps_intersections_separate(samples):
+    from pycrate_asn1dir.ITS_IS import SPATEM_PDU_Descriptions
+
+    schema = SPATEM_PDU_Descriptions.SPATEM
+    schema.from_uper(_facilities_payload(samples["spatem"]))
+    value = deepcopy(schema.get_val())
+    first, = value["spat"]["intersections"]
+    first["states"][0]["state-time-speed"].append({"eventState": "stop-And-Remain"})
+    first["states"].append({"signalGroup": 3, "state-time-speed": [{"eventState": "dark"}]})
+    second = {**first, "id": {**first["id"], "id": 2502},
+              "states": [{"signalGroup": 1, "state-time-speed": [{"eventState": "permissive-clearance"}]}]}
+    value["spat"]["intersections"].append(second)
+    result = decode(frame(2004, schema.to_uper(value)))
+    assert result["state"] == "complete"
+    assert [reference["signal_states"] for reference in result["references"]] == [
+        [{"group": 1, "phase": "protected-Movement-Allowed"}, {"group": 3, "phase": "dark"}],
+        [{"group": 1, "phase": "permissive-clearance"}],
+    ]
 
 
 def test_capture_trailer_does_not_mask_invalid_facilities(samples):

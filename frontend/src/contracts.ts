@@ -39,6 +39,13 @@ export interface Packet {
   notification_preview?: string;
   link_type?: number | null;
   frame_length?: number | null;
+  signal_intersections?: SignalIntersection[];
+}
+
+export interface SignalIntersection {
+  intersection_id: number;
+  region: number | null;
+  groups: { group: number; phase: string }[];
 }
 
 export interface FieldNode {
@@ -71,6 +78,7 @@ export interface Observation extends Location {
   denm_origin?: number | null;
   denm_sequence?: number | null;
   marker_key?: string;
+  signal_intersections?: SignalIntersection[];
   message_type?: string | null;
   received_us: number;
 }

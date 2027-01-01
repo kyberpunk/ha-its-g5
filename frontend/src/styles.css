@@ -216,6 +216,18 @@ summary { padding:7px 0; color:var(--text); cursor:pointer; font-weight:650; }
 .results > :last-child { border-bottom:0; }
 .row-body { flex:1 1 auto; min-width:0; }
 .row-body p,.station-row p { color:var(--quiet); font-size:.82rem; overflow-wrap:anywhere; }
+.signal-groups { margin-block:3px; font-size:.79rem; }
+.signal-groups > summary { padding-block:2px; color:var(--quiet); font-weight:550; }
+.signal-label { margin-inline-end:6px; }
+.signal-state { display:inline-flex; align-items:baseline; gap:4px; white-space:normal; }
+summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(--fill); border-radius:4px; }
+.signal-state::before { content:''; flex:none; width:.5em; height:.5em; border-radius:50%; background:var(--signal-color,var(--quiet)); }
+.signal-stop { --signal-color:var(--err); }
+.signal-green { --signal-color:var(--ha-color-on-success-normal,var(--success-color,light-dark(#247149,#7ed6a0))); }
+.signal-transition { --signal-color:var(--warn); }
+.signal-dark::before { background:transparent; border:1px solid var(--quiet); }
+.signal-intersection { margin-block:5px; padding-inline-start:8px; border-inline-start:1px solid var(--line); }
+.signal-intersection ul { display:flex; flex-wrap:wrap; gap:3px 11px; margin:3px 0; padding:0; list-style:none; }
 .packet-type,.chip { width:max-content; max-width:100%; border-radius:6px; padding:4px 7px; font-size:.78rem; font-weight:650; }
 .packet-type { color:var(--accent-strong); background:var(--accent-tint); white-space:nowrap; }
 .chip { color:var(--quiet); background:var(--fill); }

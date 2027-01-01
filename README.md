@@ -68,7 +68,7 @@ Each publication carries the raw bytes of one captured IEEE 802.11 frame, starti
 
 The optional status topic `its/+/status` accepts `online` and `offline`, including retained status. It shows the last status reported by the sender. Explorer skips retained packet replays on the packet topic.
 
-If a capture contains the observed eight-byte trailer after a decodable frame, Explorer shows the message type and labels the packet **Partial** with an **Unrecognized capture trailer** diagnostic. **Original bytes** retains the full MQTT payload. A PCAP export contains the protocol-bounded frame. On upgrade, Explorer retries previously archived packets that failed the frame-trailer check.
+Explorer can recover a decodable frame followed by the eight- or twelve-byte trailers observed in V2X2MAP captures. It labels the packet **Partial** with an **Unrecognized capture trailer** diagnostic. **Original bytes** retains the full MQTT payload. PCAP exports contain the protocol-bounded frame. On upgrade, earlier trailer failures are retried and older SPATEM summaries are filled in as the decoder catches up.
 
 ## Alternative receiver compatibility
 
@@ -108,6 +108,8 @@ The sidebar opens on **Map**. Set the period in the top toolbar and open **Filte
 - Select a marker for its receiver, last-seen time, coordinates and verification status. Select a cluster to zoom in or choose from its reports. **Related messages** opens matching station, intersection or DENM action history.
 
 For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hollow intersection marker, inspect the signal timing packet, and open **Source MAPEM** to see the retained geometry used for that position. Use **Messages** to browse the same time range without the map, **Stations** for observed identifiers, and **Settings** for receiver names, storage and notification rules.
+
+SPATEM rows in **Messages**, the packet drawer, and the selected SPATEM map marker show compact counts of reported signal phases. Expand the summary to see individual group IDs and phases by intersection, including protected and permissive green. Each summary represents the state reported in that packet. The map shows it when Explorer can match the packet to earlier MAPEM geometry.
 
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 

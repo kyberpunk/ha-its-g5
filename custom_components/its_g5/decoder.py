@@ -8,10 +8,10 @@ from zlib import crc32
 
 from .decoder_fields import field, group, has_unknown, project
 
-DECODER_VERSION = "1.0.1"
+DECODER_VERSION = "1.0.2"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
-_CAPTURE_TRAILER_BYTES = 8
+_CAPTURE_TRAILER_LENGTHS = (8, 12)
 _ASN_LOCK = Lock()
 
 # ETSI TS 103 248 port allocations with the corresponding ItsPduHeader IDs.
@@ -152,8 +152,8 @@ def _set_frame_extent(data, end, result):
             "", "fcs", trailer.hex(), "Present in the MQTT bytes and omitted from PCAP",
             description="IEEE 802.11 frame check sequence.",
         ))
-    elif len(trailer) == _CAPTURE_TRAILER_BYTES:
-        # Observed in a V2X2MAP MQTT capture. Its contents and origin are unknown.
+    elif len(trailer) in _CAPTURE_TRAILER_LENGTHS:
+        # Observed in V2X2MAP MQTT captures. The extra bytes have no identified source.
         result.update(state="partial", error="unrecognized_capture_trailer")
         result["tree"].append(field(
             "", "captureTrailer", trailer.hex(), "Unidentified bytes omitted from PCAP",
@@ -409,8 +409,15 @@ def _extract_metadata(kind, decoded, result):
                 locations.append(location)
     elif kind == "SPATEM":
         for intersection in decoded["spat"]["intersections"]:
+            movements = intersection["states"]
+            # The first movement event reports the phase at transmission. Later events are predictions.
+            signal_states = [
+                {"group": movement["signalGroup"], "phase": movement["state-time-speed"][0]["eventState"]}
+                for movement in movements
+            ]
             references.append(_intersection(intersection, revision=intersection["revision"],
-                                            signal_groups=[state["signalGroup"] for state in intersection["states"]]))
+                                            signal_groups=[state["group"] for state in signal_states],
+                                            signal_states=signal_states))
     elif kind == "SREM":
         message = decoded["srm"]
         vector = message["requestor"].get("position", {})
