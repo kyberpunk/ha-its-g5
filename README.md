@@ -1,8 +1,14 @@
 # ITS-G5 Explorer
 
+Inspect live and archived ITS-G5 traffic from vehicles and roadside infrastructure in Home Assistant.
+
+![ITS-G5 Explorer in dark mode showing vehicle and roadside-unit markers near Brno, a selected DENM event and the packet drawer](docs/screenshots/desktop-map.png)
+
+*Real V2X2MAP traffic near Brno, Czechia. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).*
+
 ## Introduction and acknowledgements
 
-Inspect live and archived ITS-G5 traffic from vehicles and roadside infrastructure in Home Assistant. The project is for traffic engineers and anyone learning cooperative intelligent transport systems (C-ITS). Use it to see what a receiver picked up near an intersection, inspect a signal-priority request or response, and trace decoded fields back to the original packet bytes.
+The project is for traffic engineers and anyone learning cooperative intelligent transport systems (C-ITS). Use it to see what a receiver picked up near an intersection, inspect a signal-priority request or response, and trace decoded fields back to the original packet bytes.
 
 ITS-G5 Explorer is a standalone Home Assistant integration designed for the V2X2MAP receiver ecosystem. Thanks to OpenTrafficMap for the original ESP32-C5 receiver firmware, and to V2X2MAP for adapting that firmware for mobile use and providing the Android app that forwards packets over MQTT. [OpenTrafficMap receiver firmware](https://codeberg.org/opentrafficmap/its-g5-receiver-firmware) · [V2X2MAP](https://github.com/pit711/v2x2map)
 
@@ -81,12 +87,6 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 | Direct MQTT or another receiver | Expected when the publisher emits the same raw frame format to a broker Home Assistant can subscribe to. The OpenTrafficMap firmware has a raw `packet` publisher, so a wired receiver is a candidate. The OpenTrafficMap broker’s documented `packet/json` feed uses a different format. [OpenTrafficMap firmware publisher](https://codeberg.org/opentrafficmap/its-g5-receiver-firmware/src/branch/main/main/mqtt.cpp) · [OpenTrafficMap MQTT topics](https://wiki.opentrafficmap.org/en%3Asoftware%3Amqtt#topics) |
 
 ## Screenshots
-
-**Explorer map and packet drawer**
-
-![ITS-G5 Explorer in dark mode showing vehicle and roadside-unit markers near Brno, a selected DENM event and the packet drawer](docs/screenshots/desktop-map.png)
-
-Real V2X2MAP traffic received around Brno. The selected DENM report shows its location and age. The packet drawer includes CAMs decoded from captures with an eight-byte trailer.
 
 **Native Home Assistant Map**
 
