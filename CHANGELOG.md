@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Identify GeoNetworking beacons in the packet list and filters. Refresh previously unsupported beacon captures while preserving the original bytes.
+
 - Show MAPEM lane and connection summaries, geographic centerlines, and a schematic connection view in Intersection Explorer.
 - Replay archived or live SPATEM phases by signal group, using the matching earlier MAPEM layout when the archive can verify it.
 - Show a paired junction and traffic light at co-located MAPEM and SPATEM reports. Improve native Home Assistant Map icon labels for roadside units, intersections, hazards and mobile stations.

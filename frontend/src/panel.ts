@@ -550,7 +550,7 @@ class ItsG5Panel extends HTMLElement {
     if (this.filters.receiver && !receiverIds.includes(this.filters.receiver)) receiverIds.push(this.filters.receiver);
     const receivers = select([['', t('all')], ...receiverIds.map((id): [string, string] => [id, this.receiver(id)])], this.filters.receiver);
     receivers.dataset.receivers = '';
-    const types = stateControl(messageTypes, this.filters.message_type);
+    const types = stateControl([...messageTypes, 'BEACON'], this.filters.message_type);
     const station = input('number', String(this.filters.station_id ?? ''), { min: '0', max: '4294967295' });
     const intersection = input('number', String(this.filters.intersection_id ?? ''), { min: '0', max: '65535' });
     const security = stateControl(securities, this.filters.security);

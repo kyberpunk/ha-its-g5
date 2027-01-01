@@ -917,3 +917,17 @@ test('packet badges share map colors with readable contrast in light and dark th
     await page.close();
   });
 });
+
+test('GeoNetworking Beacon is available in the packet message-type filter', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(url + '?grid');
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
+    const filter = page.getByRole('dialog', { name: 'Filters' });
+    await filter.getByRole('combobox', { name: 'Message type' }).selectOption({ label: 'GeoNetworking Beacon' });
+    await filter.getByRole('button', { name: 'Apply filters' }).click();
+    await page.waitForFunction(() => window.requests.some(request =>
+      request.type === 'its_g5/groups' && request.filters.message_type === 'BEACON'));
+    await page.close();
+  });
+});

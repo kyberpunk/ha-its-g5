@@ -595,3 +595,27 @@ class TestArchive(unittest.TestCase):
         after = self.archive.intersection_signals(geometry, 0, start, start + 350, 12310, 500, None)["items"]
         assert next(row for row in after if row["packet_id"] == changed_signal).get("source") is None
         assert all(candidate not in [row.get("source", {}).get("packet_id") for row in after] for candidate in (other, conflict, later))
+
+    def test_beacon_upgrade_preserves_packet_and_makes_it_filterable(self):
+        from tools.fixtures import beacon_frame
+
+        self.archive.close()
+        self.path.unlink()
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:7]):
+            self.open_archive()
+        payload = beacon_frame() + bytes(range(8))
+        packet, untouched = self.archive.insert_many((self.record(10, payload=payload), self.record(11)))
+        self.archive.save_decode(packet, {"version": "1.0.4", "state": "unsupported", "error": "unsupported_transport"})
+        self.archive.save_decode(untouched, {"version": "1.0.4", "state": "unsupported", "error": "unsupported_btp_port"})
+        self.archive.close()
+        self.open_archive()
+        pending, = self.archive.pending()
+        self.assertEqual(pending["id"], packet)
+        self.archive.save_decode(packet, decode(pending["payload"], include_tree=False))
+        self.assertEqual(self.archive.pending(), [])
+        filtered = {"message_type": "BEACON"}
+        self.assertEqual([row["id"] for row in self.archive.query(filtered)["items"]], [packet])
+        self.assertEqual([row["id"] for row in self.archive.groups(filtered)["items"]], [packet])
+        self.assertEqual(self.archive.detail(packet)["payload"], payload)
+        self.assertEqual(self.archive.detail(packet)["received_us"], 10)
+        self.assertEqual(self.archive.detail(untouched)["error"], "unsupported_btp_port")

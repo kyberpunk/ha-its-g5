@@ -9,7 +9,7 @@ from zlib import crc32
 from .decoder_fields import field, group, has_unknown, project
 from .mapem import intersections as mapem_intersections
 
-DECODER_VERSION = "1.0.4"
+DECODER_VERSION = "1.0.5"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)
@@ -348,6 +348,10 @@ def _parse_network(data, offset, result, include_tree):
         _set_frame_extent(data, offset + 4 + transport_start + payload_length, result)
     elif len(common) != transport_start + payload_length:
         _malformed("unexpected_embedded_trailer")
+    # A GeoNetworking beacon terminates at the extended header (ETSI EN 302 636-4-1, Table 20).
+    if (header_type, subtype, transport, payload_length) == (1, 0, 0, 0):
+        result["message_type"] = "BEACON"
+        return None, b"", unknown_security
     if transport not in (1, 2):
         _unsupported("unsupported_transport")
     btp = _slice(payload, 0, 4, "truncated_btp")
@@ -498,12 +502,12 @@ def decode(payload: bytes, *, include_tree: bool = True) -> dict:
             _unsupported("frame_exceeds_decoder_limit")
         offset = _parse_mac(payload, result["tree"])
         port, facilities, unknown_security = _parse_network(payload, offset, result, include_tree)
-        unknown_facilities = _parse_facilities(port, facilities, result, include_tree)
+        unknown_facilities = port is not None and _parse_facilities(port, facilities, result, include_tree)
         if unknown_security or unknown_facilities:
             _partial("unknown_asn1_extensions")
     except _FrameStop as stop:
         result.update(state=stop.state, error=stop.code)
-    kind = result["message_type"]
+    kind = "GeoNetworking beacon" if result["message_type"] == "BEACON" else result["message_type"]
     station = result["station_id"]
     summary = f"{kind} from station {station}" if kind and station is not None else kind
     if not summary:

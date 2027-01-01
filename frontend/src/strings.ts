@@ -5,7 +5,7 @@ export const en = {
   live: 'Live', last15: 'Last 15 minutes', lastHour: 'Last hour', lastDay: 'Last 24 hours',
   lastWeek: 'Last 7 days', custom: 'Custom range', start: 'From', end: 'Until',
   apply: 'Apply filters', clear: 'Clear filters', filter: 'Filters', search: 'Search',
-  receiver: 'Receiver', type: 'Message type', station: 'Station ID', intersection: 'Intersection ID',
+  receiver: 'Receiver', type: 'Message type', BEACON: 'GeoNetworking Beacon', station: 'Station ID', intersection: 'Intersection ID',
   security: 'Security', state: 'Decode state', signed_unverified: 'Signed · unverified',
   unsigned: 'Unsigned', indeterminate: 'Indeterminate', unsupported: 'Unsupported',
   pending: 'Pending', complete: 'Complete', partial: 'Partial', malformed: 'Malformed',

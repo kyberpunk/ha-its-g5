@@ -227,7 +227,7 @@ async def get_export(http, socket, packet_ids, export_format):
 
 async def exercise(http, token, owner, session, entry_id):
     sys.path.insert(0, "/lab")
-    from tools.fixtures import fixtures
+    from tools.fixtures import beacon_frame, fixtures
 
     panels = await owner.call("get_panels")
     module = panels["its-g5"]["config"]["_panel_custom"]["module_url"]
@@ -243,13 +243,14 @@ async def exercise(http, token, owner, session, entry_id):
               for receiver, label, payload in fixtures()]
     original_cam = next(payload for _, label, payload in frames if label == "cam")
     frames.insert(0, ("front", "cam-with-capture-trailer", original_cam + bytes(range(8))))
+    frames.append(("front", "beacon", beacon_frame() + bytes(8)))
     expected = []
     messages = []
     origin = {}
     for original_receiver, label, frame in frames:
         origin.setdefault(original_receiver, receivers[len(origin)] if len(origin) < 2 else receivers[0])
         receiver = origin[original_receiver]
-        if label in {"cam", "denm", "mapem", "spatem", "srem", "ssem"}:
+        if label in {"cam", "denm", "mapem", "spatem", "srem", "ssem", "beacon"}:
             message_type = label.upper()
         elif label in {"signed-digest", "signed-certificate", "duplicate", "cam-with-capture-trailer"}:
             message_type = "CAM"
@@ -281,6 +282,11 @@ async def exercise(http, token, owner, session, entry_id):
         assert row["byte_length"] == len(raw), row
         assert await get_export(http, owner, [row["id"]], "raw") == raw
         samples[row["id"]] = raw
+    beacon, = (await owner.call("its_g5/list", filters={**filters, "message_type": "BEACON"}))["items"]
+    assert beacon["state"] == "partial" and beacon["error"] == "unrecognized_capture_trailer"
+    beacon_detail = await owner.call("its_g5/detail", packet_id=beacon["id"])
+    assert beacon_detail["message_type"] == "BEACON" and not beacon_detail["locations"]
+    assert await get_export(http, owner, [beacon["id"]], "raw") == beacon_frame() + bytes(8)
     malformed = next(row for row in rows if row["state"] == "malformed")
     recovered = next(row for row in rows if row["message_type"] == "CAM" and row["error"] == "unrecognized_capture_trailer")
     assert recovered["state"] == "partial"

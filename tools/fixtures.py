@@ -190,6 +190,13 @@ def frame(port, facilities, *, mac=MAC_QOS):
     return mac + LLC + bytes.fromhex("11000501") + common_payload(port, facilities)
 
 
+def beacon_frame():
+    """Construct an unsigned GeoNetworking Beacon with no transport payload."""
+    common = pack("!BBBBHBB", 0x00, 0x10, 0x02, 0, 0, 1, 0)
+    vector = pack("!8sIiiHH", bytes.fromhex("0000020000000001"), 100, LATITUDE, LONGITUDE, 0, 810)
+    return MAC_QOS + LLC + bytes.fromhex("11000501") + common + vector
+
+
 def security_frame(content):
     envelope = ITS_IEEE1609_2.Ieee1609Dot2.Ieee1609Dot2Data.to_oer({
         "protocolVersion": 3, "content": content,

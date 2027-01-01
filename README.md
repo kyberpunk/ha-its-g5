@@ -131,6 +131,8 @@ SPATEM rows show compact phase counts. Expand the summary for the group IDs and 
 
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
+To find GeoNetworking beacons, choose **Message type → GeoNetworking Beacon**. Open a packet to inspect its GeoNetworking headers and source position vector.
+
 If packets appear in the drawer but the map area is empty, use **Fit points** to find positions outside the viewport. If the packets have no usable coordinates, you can still inspect them in the drawer.
 
 Drag to pan and use the mouse wheel, pinch, double-click or zoom buttons to zoom. With the map focused, use the arrow keys to pan and the plus and minus keys to zoom. **Expand map** opens a larger view, including on phones. Escape or Back closes the foremost overlay. Use **Legend** to look up marker symbols.

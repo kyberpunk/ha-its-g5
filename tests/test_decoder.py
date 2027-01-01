@@ -296,3 +296,27 @@ def test_rsu_and_termination_without_situation(samples):
     result = decode(frame(2002, schema.to_uper(value)), include_tree=False)
     action, = result["references"]
     assert (action["termination"], action["cause_code"], action["subcause_code"]) == ("isCancellation", None, None)
+
+
+def test_geonetworking_beacon_without_transport_payload():
+    from tools.fixtures import beacon_frame
+
+    raw = beacon_frame()
+    for trailer in (b"", bytes(8), bytes(12)):
+        result = decode(raw + trailer)
+        assert result["message_type"] == "BEACON"
+        assert result["state"] == ("partial" if trailer else "complete")
+        assert result["error"] == ("unrecognized_capture_trailer" if trailer else None)
+        assert result["message_id"] is None and result["station_id"] is None
+        assert result["locations"] == []
+        assert result["frame_length"] == len(raw)
+        fields = _index_tree(result["tree"])
+        assert fields["geonetworking.common.headerSubtype"]["interpretation"] == "Beacon"
+        assert "btp" not in fields
+        assert decode(raw + trailer, include_tree=False) == {**result, "tree": []}
+
+    # A no-transport header on a different GeoNetworking packet stays unsupported.
+    other = bytearray(raw)
+    other[39] = 0x51
+    other.extend(bytes(4))
+    assert decode(bytes(other))["error"] == "unsupported_transport"

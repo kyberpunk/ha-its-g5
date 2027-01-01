@@ -32,10 +32,17 @@ _V6_DECODE_REFRESH = f"""
     )
 """
 
-_NEEDS_DECODE_REFRESH = f"""
+_V7_DECODE_REFRESH = f"""
     ({_V6_DECODE_REFRESH}) OR (
         version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3')
         AND message_type = 'MAPEM' AND state IN ('complete', 'partial')
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V7_DECODE_REFRESH}) OR (
+        version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4')
+        AND state = 'unsupported' AND error = 'unsupported_transport'
     )
 """
 
@@ -176,6 +183,10 @@ _MIGRATIONS = (
     """,
     f"""
     DROP INDEX IF EXISTS packets_decode_refresh;
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V7_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
