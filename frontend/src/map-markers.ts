@@ -2,6 +2,7 @@ import { divIcon, DomEvent, latLng, Map as LeafletMap, marker, Marker } from 'le
 import { Observation } from './contracts';
 import { button } from './dom';
 import { messageLabel } from './message-summary';
+import { trafficColor } from './packet-badge';
 import { t } from './strings';
 
 const CELL_SIZE = 54;
@@ -76,6 +77,7 @@ export function pairedLabel(points: Observation[]): string | undefined {
 export function reportGlyph(point: Observation): HTMLElement {
   const wrapper = document.createElement('span');
   wrapper.className = 'report-glyph';
+  wrapper.dataset.trafficColor = trafficColor(point);
   wrapper.append(markerIcon(markerKind(point), point.heading));
   return wrapper;
 }
@@ -163,14 +165,16 @@ export class TrafficMarkers {
       ? [paired, t(countLabel, { count })].filter(Boolean).join(' · ')
       : [name, first.message_type ?? t('unknown'), messageLabel(first), first.receiver,
         first.derived ? t('derived') : null].filter(Boolean).join(' · ');
+    const color = count === 1 ? trafficColor(first) : '';
     const style = count > 1 ? `${paired ?? 'cluster'}/${count}/${truncated}`
-      : `${kind}/${first.heading}/${first.derived}`;
+      : `${kind}/${color}/${first.heading}/${first.derived}`;
     entry.control.title = label;
     entry.control.setAttribute('aria-label', label);
     entry.control.classList.toggle('is-aging', live && count === 1 && (kind === 'heading' || kind === 'station') &&
       Date.now() - first.received_us / 1000 > 30_000);
     if (style === entry.style) return;
     entry.style = style;
+    entry.control.dataset.trafficColor = color;
     entry.control.dataset.kind = paired ? 'paired' : count > 1 ? 'cluster' : kind;
     entry.control.classList.toggle('is-derived', count === 1 && first.derived === true);
     const size = paired ? [64, 44] : [SIZE, SIZE];

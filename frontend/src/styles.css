@@ -11,7 +11,6 @@
   --fill:var(--ha-color-fill-neutral-quiet-resting,light-dark(#f2f2f2,#242424));
   --accent:var(--ha-color-fill-primary-loud-resting,var(--primary-color,light-dark(#006a91,#267da3)));
   --accent-text:var(--ha-color-on-primary-loud,var(--text-primary-color,#fff));
-  --accent-tint:var(--ha-color-fill-primary-normal-resting,color-mix(in srgb,var(--accent) 15%,var(--surface)));
   --accent-strong:var(--ha-color-on-primary-normal,var(--primary-color,light-dark(#006a91,#90cff0)));
   --warn:var(--ha-color-on-warning-normal,var(--warning-color,light-dark(#8a460c,#ffc08b)));
   --warn-bg:var(--ha-color-fill-warning-quiet-resting,color-mix(in srgb,var(--warn) 14%,var(--surface)));
@@ -228,8 +227,26 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 .signal-dark::before { background:transparent; border:1px solid var(--quiet); }
 .signal-intersection { margin-block:5px; padding-inline-start:8px; border-inline-start:1px solid var(--line); }
 .signal-intersection ul { display:flex; flex-wrap:wrap; gap:3px 11px; margin:3px 0; padding:0; list-style:none; }
+[data-traffic-color=cam],.legend [data-glyph=heading] { --traffic-color:var(--accent-strong); }
+[data-traffic-color=roadside],.legend [data-glyph=roadside] {
+  --traffic-color:light-dark(var(--ha-color-teal-40,#08756e),var(--ha-color-teal-70,#84d5ca));
+}
+:is([data-traffic-color=mapem],.legend [data-glyph=mapem],.g5-marker[data-kind=paired] [data-glyph=mapem]) {
+  --traffic-color:light-dark(var(--ha-color-purple-40,#6b46a5),var(--ha-color-purple-70,#c5a5ef));
+}
+:is([data-traffic-color=spatem],.legend [data-glyph=spatem],.g5-marker[data-kind=paired] [data-glyph=spatem]) {
+  --traffic-color:light-dark(#4e627d,#b3c5dc);
+}
+[data-traffic-color=denm],.legend [data-glyph=event] { --traffic-color:var(--warn); }
+[data-traffic-color=srem] { --traffic-color:light-dark(#913a68,#eea7cc); }
+[data-traffic-color=ssem] { --traffic-color:light-dark(#38612e,#acd39c); }
+.legend [data-glyph],.g5-marker[data-kind=paired] [data-glyph],.report-glyph { color:var(--traffic-color,var(--quiet)); }
 .packet-type,.chip { width:max-content; max-width:100%; border-radius:6px; padding:4px 7px; font-size:.78rem; font-weight:650; }
-.packet-type { color:var(--accent-strong); background:var(--accent-tint); white-space:nowrap; }
+.packet-type {
+  color:var(--traffic-color,var(--quiet));
+  background:color-mix(in srgb,var(--traffic-color,var(--quiet)) 13%,var(--surface));
+  white-space:nowrap;
+}
 .chip { color:var(--quiet); background:var(--fill); }
 .group-expansion { margin:0 14px 10px; padding-left:9px; border-left:2px solid var(--line); }
 .group-expansion > p { padding:7px; color:var(--quiet); }

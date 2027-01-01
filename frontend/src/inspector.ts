@@ -3,6 +3,7 @@ import { button, details, element, labeled, select } from './dom';
 import { errorText, textValue } from './format';
 import { layoutInspector } from './intersection-layout';
 import { messageDetail } from './message-summary';
+import { packetBadge } from './packet-badge';
 import { signalGroups } from './signal-groups';
 import { enumText, t } from './strings';
 
@@ -41,7 +42,7 @@ function field(node: FieldNode): HTMLDetailsElement {
 }
 
 function tags(packet: Packet): HTMLElement {
-  return element('div', { className: 'toolbar tags' }, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }), element('span', { className: 'chip', text: enumText(packet.state) }), element('span', { className: 'chip', text: enumText(packet.security) }));
+  return element('div', { className: 'toolbar tags' }, packetBadge(packet), element('span', { className: 'chip', text: enumText(packet.state) }), element('span', { className: 'chip', text: enumText(packet.security) }));
 }
 
 function coordinates(packet: Packet, actions: Actions): HTMLElement | null {

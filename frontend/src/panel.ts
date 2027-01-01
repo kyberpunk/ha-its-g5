@@ -7,6 +7,7 @@ import { IntersectionExplorer } from './intersection-explorer';
 import { junctionCounts, junctionName } from './intersection-layout';
 import { TrafficMap } from './map';
 import { compactSummary, messageLabel } from './message-summary';
+import { packetBadge } from './packet-badge';
 import { settingsView, updateNativeSummary } from './settings-view';
 import { signalGroups, signalIntersectionName } from './signal-groups';
 import { SignalTimeline, TimelineIntersection } from './signal-timeline';
@@ -996,7 +997,7 @@ class ItsG5Panel extends HTMLElement {
     const inspect = button(t('open'), () => this.openPacket(packet.id), 'quiet');
     inspect.setAttribute('aria-label', `${t('open')} ${id}`);
     const summary = compactSummary(packet, this.hassState?.language);
-    return element('article', { className: 'packet-row' }, choose, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }),
+    return element('article', { className: 'packet-row' }, choose, packetBadge(packet),
       element('div', { className: 'row-body' }, element('strong', { text: summary ?? (packet.summary || label) }),
         element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
         summary && packet.error ? element('p', { text: packet.error.replaceAll('_', ' ') }) : null,
@@ -1041,7 +1042,7 @@ class ItsG5Panel extends HTMLElement {
     const filters = (): Filters => ({ ...this.effectiveFilters(), receiver: row.receiver,
       station_id: row.station_id ?? undefined, message_type: row.message_type });
     const summary = compactSummary(row, this.hassState?.language);
-    const head = element('div', { className: 'group-head' }, element('span', { className: 'packet-type', text: row.message_type || t('unknown') }),
+    const head = element('div', { className: 'group-head' }, packetBadge(row),
       element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: summary ? `${t('latestReport')} · ${summary}` : row.summary || '' }),
         summary && row.error ? element('p', { text: row.error.replaceAll('_', ' ') }) : null,
         element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),

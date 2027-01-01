@@ -100,6 +100,15 @@ const roadworks = { ...packet, id: '61', message_type: 'DENM', locations: [],
 const unknownEvent = { ...roadworks, id: '62', denm: { cause_code: 212, subcause_code: 7 } };
 const cancelled = { ...roadworks, id: '63', denm: { origin: 0, sequence: 0, termination: 'isCancellation' } };
 const friendlyPackets = [friendlyBus, stopped, roadworks, unknownEvent, cancelled];
+const palettePackets = [
+  friendlyBus, { ...friendlyBus, id: '90', station_type: 15 }, roadworks,
+  mapemPacket, signalPacket, { ...packet, id: '91', message_type: 'SREM' },
+  { ...packet, id: '92', message_type: 'SSEM' }, positionless,
+];
+if (scenario.has('palette')) points.splice(0, points.length, ...palettePackets.slice(0, 6).map((report, index) => ({
+  ...observation, packet_id: report.id, message_type: report.message_type, station_type: report.station_type,
+  role: report.message_type === 'DENM' ? 'event' : 'station', longitude: 14.40 + index * 0.015,
+})));
 if (scenario.has('friendly')) points.splice(0, points.length,
   { ...observation, cam: friendlyBus.cam, station_type: friendlyBus.station_type },
   { ...hazard, latitude: observation.latitude, longitude: observation.longitude, packet_id: roadworks.id, denm: roadworks.denm });
@@ -157,10 +166,12 @@ const hass = {
           has_locations: selected.length > 0, has_positions: selected.length > 0, ...trail };
       }
       case 'its_g5/groups':
+        if (scenario.has('palette')) return { items: palettePackets.map(report => ({ ...group, ...report })) };
         if (scenario.has('junction')) return { items: [{ ...group, ...mapemPacket }] };
         if (scenario.has('friendly')) return { items: friendlyPackets.map(packet => ({ ...group, ...packet })) };
         return { items: scenario.has('signals') ? [signalGroup] : [group, positionless] };
       case 'its_g5/list': {
+        if (scenario.has('palette')) return { items: palettePackets };
         if (scenario.has('friendly')) return { items: request.filters.station_id === 7 ? [friendlyBus] : friendlyPackets };
         if (!scenario.has('signals')) return { items: request.filters.station_id === 7 ? [packet] : [packet, positionless] };
         const { start_us = 0, end_us = Infinity } = request.filters;
@@ -867,6 +878,42 @@ test('Intersection Explorer starts at the MAPEM report and replays matched phase
     assert.deepEqual(center(await currentViewport(page)), center(before));
     assert.deepEqual(await page.evaluate(() => document.querySelector('its-g5-panel').shadowRoot.activeElement?.textContent),
       'Explore intersection');
+    await page.close();
+  });
+});
+
+test('packet badges share map colors with readable contrast in light and dark themes', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(url + '?palette&grid');
+    await page.getByRole('button', { name: 'Fit points', exact: true }).click();
+    const badges = page.locator('.packet-drawer .packet-type');
+    for (const dark of [false, true]) {
+      await page.evaluate(dark => window.setThemeMode(dark), dark);
+      for (const type of ['cam', 'roadside', 'denm', 'mapem', 'spatem', 'srem']) {
+        const marker = page.locator(`.g5-marker[data-traffic-color="${type}"]`);
+        await marker.waitFor({ state: 'attached' });
+        const label = page.locator(`.packet-drawer .packet-type[data-traffic-color="${type}"]`);
+        assert.equal(await label.evaluate(node => getComputedStyle(node).color),
+          await marker.evaluate(node => getComputedStyle(node).color));
+      }
+      const colors = await badges.evaluateAll(nodes => nodes.map(node => {
+        const context = document.createElement('canvas').getContext('2d');
+        function luminance(color) {
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          const rgb = [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(value => value / 255)
+            .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+          return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+        }
+        const { color, backgroundColor } = getComputedStyle(node);
+        const values = [luminance(color), luminance(backgroundColor)].sort((a, b) => a - b);
+        return { color, label: node.textContent, contrast: (values[1] + .05) / (values[0] + .05) };
+      }));
+      assert.equal(colors.length, 8);
+      assert.equal(new Set(colors.map(item => item.color)).size, 8);
+      for (const { label, contrast } of colors) assert(contrast >= 4.5, `${label}: ${contrast.toFixed(2)}:1`);
+    }
     await page.close();
   });
 });
