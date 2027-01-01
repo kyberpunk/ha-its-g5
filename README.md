@@ -111,6 +111,8 @@ For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hol
 
 SPATEM rows in **Messages**, the packet drawer, and the selected SPATEM map marker show compact counts of reported signal phases. Expand the summary to see individual group IDs and phases by intersection, including protected and permissive green. Each summary represents the state reported in that packet. The map shows it when Explorer can match the packet to earlier MAPEM geometry.
 
+In grouped view, select **Signal timeline** on a SPATEM row to see phase changes by intersection and signal group. Browse one minute at a time and select a point on the chart or use the **Read phases** slider to see the reported phase in each row. The chart uses MQTT reception times and leaves gaps once a phase has gone two seconds without a report.
+
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
 If packets appear in the drawer but the map area is empty, use **Fit points** to find positions outside the viewport. If the packets have no usable coordinates, you can still inspect them in the drawer.

@@ -5,6 +5,7 @@ import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
 import { settingsView, updateNativeSummary } from './settings-view';
 import { signalGroups } from './signal-groups';
+import { SignalTimeline } from './signal-timeline';
 import { enumText, t } from './strings';
 import { SurfaceHistory } from './surfaces';
 import css from './styles.css';
@@ -54,6 +55,8 @@ class ItsG5Panel extends HTMLElement {
   private readonly filterDialog = element('dialog', { className: 'map-filter' });
   private readonly filterDialogBody = element('div', { className: 'map-filter-body' });
   private readonly surfaces = new SurfaceHistory();
+  private readonly timeline = new SignalTimeline(() => this.surfaces.close('signals'),
+    (filters, limit, cursor) => this.call<Page<Packet>>('list', { filters, limit, cursor }));
   private readonly toolbarObserver = new ResizeObserver(() => this.layoutMap());
   private readonly resultStatus = element('p', { className: 'form-note result-note' });
   private readonly map = new TrafficMap(() => this.scheduleMap(), points => this.explore(points),
@@ -72,7 +75,7 @@ class ItsG5Panel extends HTMLElement {
     this.openFromLocation();
   };
   private readonly onMapKey = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || this.inspector.open || this.filterDialog.open || !this.surfaces.top) return;
+    if (event.key !== 'Escape' || this.inspector.open || this.filterDialog.open || this.timeline.dialog.open || !this.surfaces.top) return;
     event.preventDefault();
     event.stopPropagation();
     this.surfaces.close(this.surfaces.top);
@@ -140,7 +143,7 @@ class ItsG5Panel extends HTMLElement {
     this.inspector.append(element('div', { className: 'inspector-head' }, this.inspectorTitle, close), this.inspectorBody);
     this.inspector.addEventListener('cancel', event => { event.preventDefault(); this.closeInspector(); });
     this.setupMapWorkspace();
-    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.filterDialog, this.inspector);
+    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.filterDialog, this.inspector, this.timeline.dialog);
     this.root.append(style, this.frame);
     this.root.addEventListener('keydown', event => this.onMapKey(event as KeyboardEvent));
     this.buildTab();
@@ -153,6 +156,7 @@ class ItsG5Panel extends HTMLElement {
     const changed = this.hassState?.connection !== hass.connection;
     const wasAdmin = this.hassState?.user?.is_admin;
     this.hassState = hass;
+    if (changed || (wasAdmin && !hass.user?.is_admin)) this.surfaces.close('signals');
     this.map.setStorageScope(hass.user?.id);
     const isAdmin = hass.user?.is_admin === true;
     this.tabButtons.get('settings')?.toggleAttribute('hidden', !isAdmin);
@@ -179,6 +183,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.surfaces.close('signals');
     this.visibilityObserver.disconnect();
     this.onScreen = false;
     this.map.unmount();
@@ -196,7 +201,7 @@ class ItsG5Panel extends HTMLElement {
   private get visible(): boolean { return Boolean(this.hassState && this.isConnected && this.onScreen && !document.hidden); }
   private get paused(): boolean { return this.pausedAt != null; }
   private get canRefreshMap(): boolean { return this.range === 'live' && !this.paused && !this.packetId; }
-  private get canRefresh(): boolean { return this.canRefreshMap && !this.paged && !this.openGroups.size; }
+  private get canRefresh(): boolean { return this.canRefreshMap && !this.paged && !this.openGroups.size && !this.timeline.dialog.open; }
 
   private call<T>(name: string, request: Record<string, unknown> = {}): Promise<T> {
     return this.hassState?.callWS<T>({ type: `its_g5/${name}`, ...request }) ?? Promise.reject(Error(t('failed')));
@@ -895,6 +900,8 @@ class ItsG5Panel extends HTMLElement {
   private groupRow(row: Group): HTMLElement {
     const key = JSON.stringify([row.receiver, row.station_id, row.message_type]);
     const label = `${this.receiver(row.receiver)} · ${t('station')} ${row.station_id}`;
+    const filters = (): Filters => ({ ...this.effectiveFilters(), receiver: row.receiver,
+      station_id: row.station_id ?? undefined, message_type: row.message_type });
     const head = element('div', { className: 'group-head' }, element('span', { className: 'packet-type', text: row.message_type || t('unknown') }),
       element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: row.summary || '' }),
         element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),
@@ -918,8 +925,7 @@ class ItsG5Panel extends HTMLElement {
     const load = async (cursor?: Cursor) => {
       if (!cursor) expansion.replaceChildren(element('p', { text: t('loading') }));
       try {
-        const restriction = { ...this.effectiveFilters(), receiver: row.receiver, station_id: row.station_id, message_type: row.message_type ?? undefined };
-        const result = await this.call<Page<Packet>>('list', { filters: restriction, limit: PAGE, cursor });
+        const result = await this.call<Page<Packet>>('list', { filters: filters(), limit: PAGE, cursor });
         if (!cursor) expansion.replaceChildren();
         expansion.append(...result.items.map(packet => this.packetRow(packet)));
         const next = result.cursor;
@@ -931,7 +937,24 @@ class ItsG5Panel extends HTMLElement {
     };
     sync();
     if (this.openGroups.has(key)) void load();
-    head.append(show, button(t('open'), () => this.openPacket(row.id), 'quiet'));
+    head.append(show);
+    if (row.message_type === 'SPATEM') {
+      const timeline = button(t('signalTimeline'), () => {
+        const clock = new Intl.DateTimeFormat(this.hassState?.language, {
+          timeZone: this.hassState?.config?.time_zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        });
+        this.surfaces.open('signals', () => {
+          this.timeline.dismiss();
+          [...this.list.querySelectorAll<HTMLButtonElement>('[data-timeline-key]')]
+            .find(button => button.dataset.timelineKey === key)?.focus({ preventScroll: true });
+        });
+        this.timeline.open(row, label, filters(), value => this.time(value), value => clock.format(value / 1000));
+      }, 'quiet');
+      timeline.dataset.timelineKey = key;
+      timeline.setAttribute('aria-haspopup', 'dialog');
+      head.append(timeline);
+    }
+    head.append(button(t('open'), () => this.openPacket(row.id), 'quiet'));
     return element('article', { className: 'group-row' }, head, expansion);
   }
 

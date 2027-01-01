@@ -25,6 +25,16 @@ const phases = new Map<string, Phase>([
   ['caution-Conflicting-Traffic', ['transition', 'signalCaution']],
 ]);
 
+export function signalPhase(phase: string): { category: Category; label: string } {
+  const [category, label] = phases.get(phase) ?? unavailable;
+  return { category, label: t(label) };
+}
+
+export function signalIntersectionName(intersection: SignalIntersection): string {
+  return intersection.region == null ? t('signalIntersection', { id: intersection.intersection_id })
+    : t('signalRegionalIntersection', { region: intersection.region, id: intersection.intersection_id });
+}
+
 export function signalGroups(intersections?: SignalIntersection[], rowKey?: string): HTMLDetailsElement | null {
   if (!intersections?.some(intersection => intersection.groups.length)) return null;
   const counts: Record<Category, number> = { stop: 0, green: 0, transition: 0, dark: 0, unknown: 0 };
@@ -33,15 +43,13 @@ export function signalGroups(intersections?: SignalIntersection[], rowKey?: stri
   const reports = intersections.map(intersection => {
     const groups = [...intersection.groups].sort((a, b) => a.group - b.group);
     const items = groups.map(group => {
-      const [category, label] = phases.get(group.phase) ?? unavailable;
+      const { category, label } = signalPhase(group.phase);
       counts[category]++;
       return element('li', { className: `signal-state signal-${category}`,
-        text: `${t('signalGroup', { group: group.group })} · ${t(label)}` });
+        text: `${t('signalGroup', { group: group.group })} · ${label}` });
     });
-    const title = intersection.region == null ? t('signalIntersection', { id: intersection.intersection_id })
-      : t('signalRegionalIntersection', { region: intersection.region, id: intersection.intersection_id });
     return element('section', { className: 'signal-intersection' },
-      element('strong', { text: title }), element('ul', {}, ...items));
+      element('strong', { text: signalIntersectionName(intersection) }), element('ul', {}, ...items));
   });
   const count = Object.values(counts).reduce((sum, value) => sum + value, 0);
   const badges = (Object.keys(categories) as Category[]).filter(category => counts[category]).map(category =>

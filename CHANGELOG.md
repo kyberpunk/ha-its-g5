@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a grouped SPATEM timeline with recorded phases by intersection and signal group.
 - Decode bounded ITS-G5 frames with the eight- and twelve-byte trailers observed in V2X2MAP captures. Explorer flags the unidentified bytes and retries archived packets that previously failed the trailer check.
 - Show reported SPATEM phase counts and expandable per-group details in the packet list, map drawer and selected map marker. Older SPATEM packets get summaries as the archive decoder catches up.
 - Added an Explorer access option that gives signed-in Home Assistant users read-only access to the map, archive and packet downloads. The default is administrators only.

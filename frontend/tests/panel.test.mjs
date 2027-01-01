@@ -70,6 +70,12 @@ const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latit
   source_packet_id: '3', signal_intersections: signalReports.slice(0, 1) };
 const signalPacket = { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing',
   signal_intersections: signalReports };
+const signalHistory = [signalPacket, ...[-1, -4, -8, -9, -10, -130].map((seconds, index) => ({
+  ...signalPacket, id: String(21 - index), received_us: signalPacket.received_us + seconds * 1_000_000,
+  signal_intersections: [{ ...signalReports[0], groups: [{ group: 1,
+    phase: seconds >= -4 ? 'pre-Movement' : 'protected-Movement-Allowed' }] }],
+}))];
+const signalGroup = { ...group, ...signalPacket, count: signalHistory.length, first_received_us: signalHistory.at(-1).received_us };
 const hazard = { ...observation, packet_id: '5', message_type: 'DENM', longitude: 14.49, role: 'event', denm_origin: 11, denm_sequence: 4 };
 const points = scenario.has('positionless') ? [] : scenario.has('roles') || scenario.has('signals') ? [derived, hazard] : [observation, intersection];
 if (scenario.has('wide')) {
@@ -106,8 +112,15 @@ const hass = {
         return { items: visible.slice(0, request.limit), total: visible.length, truncated: visible.length > request.limit,
           has_locations: selected.length > 0, has_positions: selected.length > 0 };
       }
-      case 'its_g5/groups': return { items: scenario.has('signals') ? [{ ...group, ...signalPacket }] : [group, positionless] };
-      case 'its_g5/list': return { items: scenario.has('signals') ? [signalPacket] : request.filters.station_id === 7 ? [packet] : [packet, positionless] };
+      case 'its_g5/groups': return { items: scenario.has('signals') ? [signalGroup] : [group, positionless] };
+      case 'its_g5/list': {
+        if (!scenario.has('signals')) return { items: request.filters.station_id === 7 ? [packet] : [packet, positionless] };
+        const { start_us = 0, end_us = Infinity } = request.filters;
+        const matches = signalHistory.filter(packet => packet.received_us >= start_us && packet.received_us < end_us);
+        const offset = request.cursor ? matches.findIndex(packet => packet.id === request.cursor[1]) + 1 : 0;
+        const items = matches.slice(offset, offset + 3);
+        return { items, cursor: offset + items.length < matches.length ? [items.at(-1).received_us, items.at(-1).id] : null };
+      }
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/detail':
         if (request.packet_id === packet.id) return packet;
@@ -520,6 +533,62 @@ test('SPATEM summaries stay compact in rows and scope map phases to the selected
     assert.equal(await grouped.getAttribute('open'), '');
     await page.getByRole('button', { name: 'Individual', exact: true }).click();
     await page.locator('.packet-row .signal-groups summary').getByText('3 reported groups', { exact: true }).waitFor();
+    await page.close();
+  });
+});
+
+test('grouped SPATEM timeline plots paged phases, gaps, and separate intersections', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' });
+    await page.goto(url + '?grid&signals&viewer');
+    const drawer = page.getByRole('region', { name: 'Packets' });
+    await drawer.getByRole('button', { name: 'Expand packet drawer' }).click();
+    await drawer.getByRole('button', { name: 'Signal timeline' }).click();
+    const timeline = page.getByRole('dialog', { name: 'Signal timeline' });
+    await timeline.getByRole('heading', { name: 'Intersection 43 · Region 3' }).waitFor();
+    await page.keyboard.press('Escape');
+    await timeline.waitFor({ state: 'hidden' });
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages' }).click();
+
+    const open = page.getByRole('button', { name: 'Signal timeline' });
+    await open.click();
+    const first = timeline.locator('.timeline-intersection').filter({ hasText: 'Intersection 42 · Region 3' });
+    const second = timeline.locator('.timeline-intersection').filter({ hasText: 'Intersection 43 · Region 3' });
+    const groupOne = first.getByRole('listitem').filter({ hasText: 'Group 1' });
+    await groupOne.getByText('Stop and remain').waitFor();
+    await second.getByRole('listitem').getByText('dark').waitFor();
+    assert.equal(await groupOne.locator('.timeline-segment.signal-green').count(), 1);
+    const request = await page.evaluate(() => window.requests.find(request => request.type === 'its_g5/list' && request.cursor));
+    assert.equal(request.filters.receiver, 'test-receiver');
+    assert.equal(request.filters.station_id, packet.station_id);
+    assert.equal(request.filters.message_type, 'SPATEM');
+
+    const cursor = timeline.getByRole('slider', { name: /Read phases at/ });
+    const selectTime = value => cursor.evaluate((input, value) => {
+      input.value = String(value);
+      input.dispatchEvent(new Event('input'));
+    }, value);
+    await selectTime(50_000);
+    await groupOne.getByText('Protected green').waitFor();
+    await selectTime(54_000);
+    await groupOne.getByText('No report').waitFor();
+    await selectTime(56_000);
+    await groupOne.getByText('Pre-movement').waitFor();
+    await cursor.press('Home');
+    await groupOne.getByText('No report').waitFor();
+    assert.equal(await timeline.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth), true);
+
+    const earlier = timeline.getByRole('button', { name: 'Earlier' });
+    await earlier.click();
+    await timeline.getByText('No decoded signal phases in this window.').waitFor();
+    await earlier.click();
+    await groupOne.getByText('Protected green').waitFor();
+    assert.equal(await earlier.isDisabled(), true);
+    await timeline.getByRole('slider', { name: 'History window' }).press('End');
+    await groupOne.getByText('Stop and remain').waitFor();
+    await page.goBack();
+    await timeline.waitFor({ state: 'hidden' });
+    await expectFocus(open);
     await page.close();
   });
 });
