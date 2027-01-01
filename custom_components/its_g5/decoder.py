@@ -7,8 +7,9 @@ from threading import Lock
 from zlib import crc32
 
 from .decoder_fields import field, group, has_unknown, project
+from .mapem import intersections as mapem_intersections
 
-DECODER_VERSION = "1.0.3"
+DECODER_VERSION = "1.0.4"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)
@@ -372,7 +373,7 @@ def _intersection(container, kind="intersection", **fields):
     return {"kind": kind, "region": key.get("region"), "intersection_id": key.get("id"), **fields}
 
 
-def _extract_metadata(kind, decoded, result):
+def _extract_metadata(kind, decoded, result, include_tree):
     locations = result["locations"]
     references = result["references"]
     position = None
@@ -404,13 +405,18 @@ def _extract_metadata(kind, decoded, result):
             "subcause_code": cause.get("subCauseCode"),
         })
     elif kind == "MAPEM":
-        for geometry in decoded["map"].get("intersections", []):
-            reference = _intersection(geometry, revision=geometry["revision"])
+        layouts = []
+        for reference, layout in mapem_intersections(decoded["map"], full=include_tree):
             references.append(reference)
-            identifiers = {key: value for key, value in reference.items() if key != "kind"}
+            geometry = decoded["map"]["intersections"][reference["index"]]
+            identifiers = {key: reference[key] for key in ("region", "intersection_id", "revision", "index")}
             location = _position(geometry["refPoint"], "lat", "long", "intersection", **identifiers)
             if location is not None:
                 locations.append(location)
+            if layout is not None:
+                layouts.append(layout)
+        if layouts:
+            result["intersection_layouts"] = layouts
     elif kind == "SPATEM":
         for intersection in decoded["spat"]["intersections"]:
             movements = intersection["states"]
@@ -463,7 +469,7 @@ def _parse_facilities(port, data, result, include_tree):
     if node is not None:
         node["interpretation"] = kind
         result["tree"][-1] = node
-    _extract_metadata(kind, decoded, result)
+    _extract_metadata(kind, decoded, result, include_tree)
     return unknown
 
 

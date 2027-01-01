@@ -1,6 +1,7 @@
 import { Destination, FieldNode, Id, Packet } from './contracts';
 import { button, details, element, labeled, select } from './dom';
 import { errorText, textValue } from './format';
+import { layoutInspector } from './intersection-layout';
 import { messageDetail } from './message-summary';
 import { signalGroups } from './signal-groups';
 import { enumText, t } from './strings';
@@ -17,6 +18,7 @@ interface Actions {
   notify(id: Id, destination: string): Promise<{ called: boolean }>;
   link(id: Id): URL;
   open(id: Id): void;
+  explore(packet: Packet, index: number): void;
 }
 
 function metric(label: string, value: string): HTMLElement {
@@ -139,7 +141,11 @@ export function packetView(packet: Packet, actions: Actions): HTMLElement {
   const summary = messageDetail(packet, actions.time, actions.language);
   return element('div', { className: 'packet-detail' }, tags(packet),
     summary ?? element('p', { className: 'packet-summary', text: packet.summary ?? t('noTree') }),
+    packet.intersection_layouts?.length ? layoutInspector(packet.intersection_layouts, index => actions.explore(packet, index), actions.language) : null,
     packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections) : null,
+    packet.message_type === 'SPATEM' && packet.signal_intersections?.length ? element('div', { className: 'toolbar' },
+      ...packet.signal_intersections.map((entry, index) => button(packet.signal_intersections?.length === 1
+        ? 'Explore intersection' : `Explore intersection ${entry.intersection_id}`, () => actions.explore(packet, index)))) : null,
     element('dl', { className: 'metrics packet-meta' },
       metric(t('receiver'), actions.receiver(packet.receiver)), metric(t('received'), actions.time(packet.received_us)), metric(t('timestampSource'), packet.timestamp_source ?? t('haReceive')),
       metric(t('station'), textValue(packet.station_id)), metric(t('length'), packet.byte_length == null ? t('noRecord') : t('bytes', { count: packet.byte_length })),

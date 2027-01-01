@@ -1,6 +1,7 @@
 import { MessageMetadata, Packet } from './contracts';
 import { element } from './dom';
 import { compass, roadEvents, stationTypes } from './message-labels';
+import { junctionName, junctionSummary } from './intersection-layout';
 import { t } from './strings';
 
 function eventName(event: NonNullable<MessageMetadata['denm']>): string {
@@ -40,6 +41,7 @@ function validityLabel(seconds: number, language?: string): string {
 }
 
 export function messageLabel(report: MessageMetadata): string | undefined {
+  if (report.mapem?.length) return report.mapem.map(junctionName).join(' · ');
   if (report.message_type === 'CAM') return stationName(report.station_type);
   if (report.message_type === 'DENM' && report.denm) {
     const ended = termination(report.denm);
@@ -50,6 +52,7 @@ export function messageLabel(report: MessageMetadata): string | undefined {
 }
 
 export function compactSummary(report: MessageMetadata, language?: string): string | undefined {
+  if (report.mapem?.length) return junctionSummary(report.mapem, language);
   const name = messageLabel(report);
   if (report.message_type !== 'CAM' || Number(report.station_type) === 15) return name;
   const summary = [name, speedLabel(report.cam?.speed_cms, language),
@@ -58,6 +61,7 @@ export function compactSummary(report: MessageMetadata, language?: string): stri
 }
 
 export function messageDetail(packet: Packet, time: (value: number) => string, language?: string): HTMLElement | null {
+  if (packet.message_type === 'MAPEM') return null;
   const name = messageLabel(packet);
   if (!name && !compactSummary(packet, language)) return null;
   const metrics = element('dl', { className: 'metrics' });

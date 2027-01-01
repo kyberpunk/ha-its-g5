@@ -329,7 +329,7 @@ async def exercise(http, token, owner, session, entry_id):
     assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
     assert (spatem["state"], spatem["error"]) == ("partial", "unrecognized_capture_trailer"), spatem
-    expected_signal = [{"intersection_id": 2501, "region": 3,
+    expected_signal = [{"intersection_id": 2501, "region": 3, "index": 0,
                         "groups": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
     assert spatem["signal_intersections"] == expected_signal, spatem
     assert next(point for point in observations["items"] if point["packet_id"] == spatem["id"])["signal_intersections"] == expected_signal
@@ -338,6 +338,20 @@ async def exercise(http, token, owner, session, entry_id):
     assert spatem_detail["signal_intersections"] == expected_signal, spatem_detail
     assert any(point.get("derived") and point["source_packet_id"] == mapem["id"]
                for point in spatem_detail["locations"]), spatem_detail
+    assert mapem["mapem"][0]["lane_count"] == 2
+    layout = await owner.call("its_g5/intersection", packet_id=mapem["id"], index=0)
+    assert layout["layout"]["lanes"][0]["connections"][0]["signal_group"] == 1
+    assert (await owner.call("its_g5/intersection", packet_id=mapem["id"], index=0,
+                            if_layout_key=layout["layout"]["layout_key"]))["unchanged"]
+    await owner.call("its_g5/intersection", packet_id=mapem["id"], index=4, expected_error="invalid_input")
+    signal_args = {"packet_id": spatem["id"], "index": 0, "start_us": spatem["received_us"],
+                   "end_us": spatem["received_us"] + 1}
+    signal, = (await owner.call("its_g5/intersection_signals", **signal_args))["items"]
+    assert signal["source"]["packet_id"] == mapem["id"], signal
+    await owner.call("its_g5/intersection_signals", **{**signal_args, "end_us": signal_args["end_us"] + 60_000_000},
+                     expected_error="invalid_input")
+    decoded_map = json.loads(await get_export(http, owner, [mapem["id"]], "json"))["packets"][0]
+    assert decoded_map["intersection_layouts"][0] == layout["layout"]
     stations = await owner.call("its_g5/stations", filters=filters)
     assert stations["items"], stations
     statuses = await eventually(
@@ -378,7 +392,7 @@ async def exercise(http, token, owner, session, entry_id):
     ):
         await member.call(f"its_g5/{command}", expected_error="unauthorized", **args)
     try:
-        await exercise_viewer_access(http, token, owner, member, entry_id, cam["id"], samples[cam["id"]], filters)
+        await exercise_viewer_access(http, token, owner, member, entry_id, cam["id"], samples[cam["id"]], filters, mapem["id"], signal_args)
     finally:
         await member.close()
     async with http.get(f"{BASE_URL}/api/its_g5/download/no-token") as response:
@@ -422,8 +436,10 @@ async def exercise(http, token, owner, session, entry_id):
     print(f"Docker smoke passed for {len(rows)} binary receptions, archive queries, exports, notifications, permissions, reload and deletion.")
 
 
-async def exercise_viewer_access(http, token, owner, member, entry_id, packet_id, payload, filters):
+async def exercise_viewer_access(http, token, owner, member, entry_id, packet_id, payload, filters, mapem_id, signal_args):
     assert "its-g5" not in await member.call("get_panels")
+    await member.call("its_g5/intersection", packet_id=mapem_id, index=0, expected_error="unauthorized")
+    await member.call("its_g5/intersection_signals", **signal_args, expected_error="unauthorized")
     assert "its-g5" in await owner.call("get_panels")
     await owner.call("its_g5/configure", settings={"explorer_access": "all_users"}, expected_error="invalid_input")
     await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC, explorer_access="all_users")
@@ -432,6 +448,8 @@ async def exercise_viewer_access(http, token, owner, member, entry_id, packet_id
         for command in ("list", "groups", "stations", "map"):
             assert (await member.call(f"its_g5/{command}", filters=filters))["items"]
         assert (await member.call("its_g5/detail", packet_id=packet_id))["id"] == packet_id
+        assert (await member.call("its_g5/intersection", packet_id=mapem_id, index=0))["packet_id"] == mapem_id
+        assert (await member.call("its_g5/intersection_signals", **signal_args))["items"]
         status = await member.call("its_g5/status")
         assert set(status) == {"recording", "receivers", "settings"}
         assert set(status["settings"]) == {"use_default_tiles", "tile_url", "tile_attribution", "receiver_names"}
@@ -452,6 +470,7 @@ async def exercise_viewer_access(http, token, owner, member, entry_id, packet_id
     finally:
         await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC, explorer_access="administrators")
     await member.call("its_g5/list", expected_error="unauthorized")
+    await member.call("its_g5/intersection_signals", **signal_args, expected_error="unauthorized")
     assert "its-g5" not in await member.call("get_panels")
     member.events.clear()
     await owner.call("its_g5/configure", settings={"reserve_mb": 1})
@@ -513,6 +532,7 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
         entities = {state["attributes"]["friendly_name"]: state["entity_id"] for state in states}
         assert sum("Intersection" in name for name in entities) == 2, entities
         assert sum("Roadside unit" in name for name in entities) == 1, entities
+        assert {state["attributes"]["icon"] for state in states} == {"mdi:radio-tower", "mdi:directions-fork", "mdi:excavator"}
         assert all({"latitude", "longitude", "source"} <= state["attributes"].keys()
                    and not {"receiver", "raw", "packet_id", "topic"} & state["attributes"].keys() for state in states)
         member_token = (await authorize(http, "lab-viewer", session["member_password"]))["access_token"]
@@ -528,6 +548,14 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
             print(json.dumps({"receiver_suffix": run}))
             return
 
+        original = next(state for state in states if state["attributes"]["location_type"] == "hazard")
+        await send("hazard-cause")
+        async def changed_hazard():
+            return next(state for state in await native_states(owner) if state["entity_id"] == original["entity_id"])
+        updated = await eventually(changed_hazard, lambda state: state["attributes"]["icon"] == "mdi:car-emergency")
+        assert "Accident" in updated["attributes"]["friendly_name"], updated
+        for key in ("latitude", "longitude"):
+            assert original["attributes"][key] == updated["attributes"][key]
         await send("hazard-end", "hazard")
         cancelled = await eventually(
             lambda: owner.call("its_g5/list", filters={"message_type": "DENM", "start_us": began}),
@@ -550,7 +578,7 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
         await count(3)
         await owner.call("its_g5/configure", settings={"native_map_mobile": True}, expected_error="invalid_input")
         await owner.call("its_g5/configure", settings={"native_map_mobile": True}, confirm_mobile=True)
-        await count(4)
+        assert "mdi:car" in {state["attributes"]["icon"] for state in await count(4)}
         await send("mobile-update", "mobile-other")
         await count(5)
         await owner.call("its_g5/configure", settings={"native_map_mobile": False})
@@ -578,6 +606,28 @@ async def exercise_native(http, token, owner, session, entry_id, *, browser=Fals
         if not keep_for_browser:
             await owner.call("its_g5/configure", settings={"native_map_enabled": False})
             await set_lab_topic(http, token, owner, entry_id, LAB_TOPIC)
+
+
+async def exercise_replay(owner):
+    from tools.fixtures import replay_frames
+
+    receiver = f"replay-{secrets.token_hex(4)}"
+    began = time.time_ns() // 1000
+    frames = replay_frames()
+    await asyncio.to_thread(publish, [(LAB_TOPIC.replace("+", receiver), frame, False) for frame in frames])
+    page = await eventually(
+        lambda: owner.call("its_g5/list", filters={"receiver": receiver, "start_us": began}),
+        lambda result: len(result["items"]) == len(frames) and all(row["state"] == "complete" for row in result["items"]),
+    )
+    first, red, green, changed, last = reversed(page["items"])
+    window = {"start_us": began, "end_us": last["received_us"] + 1, "index": 0}
+    history = await owner.call("its_g5/intersection_signals", packet_id=first["id"], **window, limit=2)
+    assert [row["packet_id"] for row in history["items"]] == [red["id"], green["id"]]
+    assert all(row["source"]["packet_id"] == first["id"] for row in history["items"])
+    follow = await owner.call("its_g5/intersection_signals", packet_id=last["id"], **window, cursor=history["cursor"])
+    report, = follow["items"]
+    assert report["source"]["packet_id"] == changed["id"] and report["groups"][0]["group"] == 2
+    print("MQTT replay passed both entry directions, historical revision matching and stable pagination.")
 
 
 async def exercise_trails(owner):
@@ -683,6 +733,7 @@ async def main():
                 check_rule_gate()
                 await exercise(http, token, owner, session, entry_id)
                 await exercise_trails(owner)
+                await exercise_replay(owner)
                 await exercise_native(http, token, owner, session, entry_id)
         await owner.close()
 

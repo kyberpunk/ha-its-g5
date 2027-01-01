@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .const import PAGE_LIMIT
+from .intersection_history import signal_window
 from .message_summary import message_summary
 from .native_locations import DAY_US, MOBILE_STATION_TYPES, SECOND_US, Locations, distance_squared
 
@@ -24,10 +25,17 @@ _V5_DECODE_REFRESH = """
     )
 """
 
-_NEEDS_DECODE_REFRESH = f"""
+_V6_DECODE_REFRESH = f"""
     ({_V5_DECODE_REFRESH}) OR (
         version IN ('1.0.0', '1.0.1', '1.0.2')
         AND message_type = 'CAM' AND state IN ('complete', 'partial')
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V6_DECODE_REFRESH}) OR (
+        version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3')
+        AND message_type = 'MAPEM' AND state IN ('complete', 'partial')
     )
 """
 
@@ -164,6 +172,10 @@ _MIGRATIONS = (
     """,
     f"""
     DROP INDEX packets_decode_refresh;
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V6_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX IF EXISTS packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
@@ -203,7 +215,7 @@ def _signal_intersections(packet_id, message_type, matching=""):
     return f"""
         CASE WHEN {message_type} = 'SPATEM' THEN (
             SELECT json_group_array(json_object(
-                'intersection_id', r.intersection_id, 'region', r.region, 'groups', r.fields -> '$.signal_states'
+                'intersection_id', r.intersection_id, 'region', r.region, 'index', r.ordinal, 'groups', r.fields -> '$.signal_states'
             ) ORDER BY r.ordinal)
             FROM packet_references r
             WHERE r.packet_id = {packet_id} AND r.kind = 'intersection'
@@ -225,7 +237,7 @@ _MAP_OBSERVATIONS = """
     direct AS (
         SELECT l.packet_id, p.received_us, p.receiver, p.station_id, p.message_type,
             l.ordinal, l.role, l.latitude, l.longitude, l.region, l.intersection_id, l.revision,
-            0 AS derived, NULL AS source_packet_id, p.station_type, p.security
+            0 AS derived, NULL AS source_packet_id, NULL AS source_index, p.station_type, p.security
         FROM filtered p JOIN locations l ON l.packet_id = p.id
     ), map_origins AS (
         SELECT DISTINCT m.receiver, m.station_id, l.region, l.intersection_id
@@ -256,6 +268,7 @@ _MAP_OBSERVATIONS = """
         SELECT r.packet_id, r.received_us, r.receiver, r.station_id, r.message_type,
             r.ordinal, r.region, r.intersection_id, coalesce(r.revision, l.revision) AS revision,
             l.latitude, l.longitude, m.id AS source_packet_id, m.received_us AS source_received_us,
+            source.fields ->> '$.index' AS source_index,
             EXISTS (
                 SELECT 1 FROM locations sibling INDEXED BY locations_packet_intersection
                     WHERE sibling.packet_id = m.id AND sibling.id != l.id
@@ -263,6 +276,8 @@ _MAP_OBSERVATIONS = """
                     AND sibling.role = 'intersection' AND (r.revision IS NULL OR sibling.revision = r.revision)
             ) AS repeated_intersection
         FROM origin_candidates r JOIN locations l ON l.id = r.source_location_id JOIN packets m ON m.id = l.packet_id
+        LEFT JOIN packet_references source ON source.packet_id = m.id AND source.ordinal = l.ordinal
+            AND source.kind = 'intersection'
     ), compatible_sources AS (
         SELECT *, row_number() OVER (
             intersection_order ORDER BY source_received_us DESC, source_packet_id DESC
@@ -278,7 +293,7 @@ _MAP_OBSERVATIONS = """
         SELECT * FROM direct
         UNION ALL
         SELECT r.packet_id, r.received_us, r.receiver, r.station_id, r.message_type, r.ordinal, 'intersection',
-            latitude, longitude, r.region, r.intersection_id, r.revision, 1, source_packet_id, p.station_type, p.security
+            latitude, longitude, r.region, r.intersection_id, r.revision, 1, source_packet_id, source_index, p.station_type, p.security
         FROM compatible_sources r JOIN filtered p ON p.id = r.packet_id
         WHERE source_rank = 1 AND min_latitude = max_latitude
             AND min_longitude = max_longitude AND NOT has_repeated_intersection
@@ -523,7 +538,7 @@ class Archive:
                 INSERT INTO locations (packet_id, ordinal, role, latitude, longitude, region, intersection_id, revision)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    (packet_id, ordinal, entry["role"], entry["latitude"], entry["longitude"], entry.get("region"),
+                    (packet_id, entry.get("index", ordinal), entry["role"], entry["latitude"], entry["longitude"], entry.get("region"),
                      entry.get("intersection_id"), entry.get("revision"))
                     for ordinal, entry in enumerate(result.get("locations", ()))
                     if _coordinates(entry.get("latitude"), entry.get("longitude"))
@@ -558,6 +573,9 @@ class Archive:
             "SELECT fields FROM packet_references WHERE packet_id = ? ORDER BY ordinal", (packet_id,),
         )]
         return row
+
+    def intersection_signals(self, packet_id, index, start, end, station, limit, cursor, since=None):
+        return signal_window(self._db, packet_id, index, start, end, station, _limit(limit), cursor, since)
 
     def native_locations(self, settings, now_us):
         """Reconcile recent projected metadata without loading the captured frames."""
@@ -738,7 +756,7 @@ class Archive:
                     EXISTS (SELECT 1 FROM observations) AS has_positions
             )
             SELECT total, has_locations, has_positions, packet_id, received_us, receiver, station_id, station_type, message_type,
-                security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id,
+                security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id, source_index, ordinal,
                 denm_origin, denm_sequence, CASE WHEN packet_id IS NOT NULL THEN {marker_key} END AS marker_key,
                 {signals}
             FROM counts LEFT JOIN page ON 1
@@ -754,6 +772,9 @@ class Archive:
         self._summaries(rows, "packet_id")
         for row in rows:
             row["heading"] = row.get("cam", {}).get("heading_deg")
+            ordinal = row.pop("ordinal")
+            if row["message_type"] == "SPATEM" and row["derived"]:
+                row["index"] = ordinal
         result = {"items": _unpack_signals(rows), "truncated": total > limit, "total": total,
                   "has_locations": has_locations, "has_positions": has_positions}
         if cam_trails and bounds is not None:
@@ -787,18 +808,23 @@ class Archive:
         return trails, truncated
 
     def _summaries(self, rows, id_key):
-        ids = {row[id_key] for row in rows if row["message_type"] in ("CAM", "DENM")}
+        ids = {row[id_key] for row in rows if row["message_type"] in ("CAM", "DENM", "MAPEM")}
         if not ids:
             return
         references = defaultdict(list)
         for packet_id, fields in self._db.execute(f"""
             SELECT packet_id, fields FROM packet_references
             WHERE packet_id IN ({', '.join('?' for _ in ids)})
-            AND kind IN ('cam_heading', 'cam_motion', 'denm_action')
+            AND (kind IN ('cam_heading', 'cam_motion', 'denm_action')
+                 OR (kind = 'intersection' AND fields -> '$.lane_count' IS NOT NULL))
+            ORDER BY packet_id, ordinal
             """, tuple(ids)):
             references[packet_id].append(json.loads(fields))
         for row in rows:
-            row.update(message_summary(row, references.get(row[id_key], ())))
+            summaries = message_summary(row, references.get(row[id_key], ()))
+            if id_key == "packet_id" and "mapem" in summaries:
+                summaries["mapem"] = [ref for ref in summaries["mapem"] if ref["index"] == row["ordinal"]]
+            row.update(summaries)
 
     def _rows(self, statement, params=()):
         return [dict(row) for row in self._db.execute(statement, params)]

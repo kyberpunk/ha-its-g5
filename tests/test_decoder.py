@@ -73,7 +73,7 @@ def test_map_event_and_requestor_provenance(samples):
     }]
     mapem = decode(samples["mapem"])
     assert mapem["locations"][0] == {"role": "intersection", "region": 3, "intersection_id": 2501,
-                                     "revision": 4, "latitude": 50.1234567, "longitude": 14.456789}
+                                     "revision": 4, "index": 0, "latitude": 50.1234567, "longitude": 14.456789}
     spat = decode(samples["spatem"])
     assert spat["locations"] == []
     assert spat["references"] == [{"kind": "intersection", "region": 3, "intersection_id": 2501,
@@ -208,7 +208,7 @@ def test_capture_trailer_keeps_the_bounded_message(samples, kind, trailer_length
         assert result[key] == original[key]
     assert result["frame_length"] == len(frame_bytes)
     assert _index_tree(result["tree"])["captureTrailer"]["value"] == trailer.hex()
-    assert decode(frame_bytes + trailer, include_tree=False) == {**result, "tree": []}
+    assert decode(frame_bytes + trailer, include_tree=False) == {**{key: value for key, value in result.items() if key != "intersection_layouts"}, "tree": []}
 
 
 def test_spatem_reports_the_first_phase_per_group_and_keeps_intersections_separate(samples):
@@ -258,7 +258,7 @@ def test_metadata_only_and_concurrent_reads(samples):
         actual = list(threads.map(decode, payloads))
     assert actual == expected
     for payload, result in zip(payloads, actual, strict=True):
-        assert decode(payload, include_tree=False) == {**result, "tree": []}
+        assert decode(payload, include_tree=False) == {**{key: value for key, value in result.items() if key != "intersection_layouts"}, "tree": []}
     assert samples["signed-digest"] == samples["duplicate"]
     assert decode(samples["unknown"])["error"] == "unsupported_btp_port"
 

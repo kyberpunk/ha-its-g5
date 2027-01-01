@@ -19,10 +19,19 @@ from .runtime import now_us
 _LOGGER = logging.getLogger(__name__)
 _INTERVAL = 5
 _ICONS = {
-    "rsu": "mdi:antenna", "intersection": "mdi:traffic-light-outline",
-    "hazard": "mdi:alert-outline", "mobile": "mdi:car-outline",
+    "rsu": "mdi:radio-tower", "intersection": "mdi:directions-fork",
+    "hazard": "mdi:alert", "mobile": "mdi:car",
 }
-_HAZARD_NAMES = {2: "accident", 3: "roadworks", 94: "stationary_vehicle"}
+_HAZARDS = {
+    2: ("accident", "mdi:car-emergency"),
+    3: ("roadworks", "mdi:excavator"),
+    94: ("stationary_vehicle", "mdi:car-off"),
+}
+
+
+def _appearance(marker):
+    hazard = _HAZARDS.get(marker.cause) if marker.kind == "hazard" else None
+    return hazard or (marker.kind, _ICONS[marker.kind])
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -47,8 +56,7 @@ class TrafficLocation(GeolocationEvent):
     def __init__(self, marker, entry_id):
         token = blake2s(f"{entry_id}:{marker.key}".encode(), digest_size=8).hexdigest()
         self.entity_id = f"geo_location.{DOMAIN}_{marker.kind}_{token}"
-        self._attr_icon = _ICONS[marker.kind]
-        self._attr_translation_key = _HAZARD_NAMES.get(marker.cause, marker.kind) if marker.kind == "hazard" else marker.kind
+        self._attr_translation_key, self._attr_icon = _appearance(marker)
         if marker.public_id is not None:
             self._attr_translation_placeholders = {"identifier": marker.public_id}
 
@@ -66,14 +74,20 @@ class TrafficLocation(GeolocationEvent):
         distance = None if default_origin else config.distance(latitude, longitude)
         distance = None if distance is None else round(distance, 1)
         unit = None if distance is None else config.units.length_unit
-        values = (round(latitude, 5), round(longitude, 5), distance, unit, attributes)
+        values = (round(latitude, 5), round(longitude, 5), distance, unit, attributes, *_appearance(marker))
         if values == (
             self._attr_latitude, self._attr_longitude, self._attr_distance,
-            self.unit_of_measurement, self.extra_state_attributes,
+            self.unit_of_measurement, self.extra_state_attributes, self.translation_key, self.icon,
         ):
             return
+        previous_key = self.translation_key
         (self._attr_latitude, self._attr_longitude, self._attr_distance,
-         self._attr_unit_of_measurement, self._attr_extra_state_attributes) = values
+         self._attr_unit_of_measurement, self._attr_extra_state_attributes,
+         self._attr_translation_key, self._attr_icon) = values
+        if previous_key != self.translation_key:
+            # HA caches the translated name of an entity independently of its icon.
+            self.__dict__.pop("_name_translation_key", None)
+            self.__dict__.pop("name", None)
         if write:
             self.async_write_ha_state()
 

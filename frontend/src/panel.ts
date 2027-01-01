@@ -1,7 +1,10 @@
-import { Cursor, Destination, Filters, Group, Hass, Id, MapPage, Observation, Packet, Page, Settings, Station, Status, Tab } from './contracts';
-import { button, element, input, labeled, select } from './dom';
+import { Cursor, Destination, Filters, Group, Hass, Id, LayoutReport, MapPage, Observation, Packet, Page, Settings, SignalWindow, Station, Status, Tab } from './contracts';
+import { button, details, element, input, labeled, select } from './dom';
 import { duration, errorText, identifier, localInput, localTime, messageTypes } from './format';
 import { ExportFormat, packetView } from './inspector';
+import { markerIcon, pairedLabel, reportGlyph } from './map-markers';
+import { IntersectionExplorer } from './intersection-explorer';
+import { junctionCounts, junctionName } from './intersection-layout';
 import { TrafficMap } from './map';
 import { compactSummary, messageLabel } from './message-summary';
 import { settingsView, updateNativeSummary } from './settings-view';
@@ -57,11 +60,22 @@ class ItsG5Panel extends HTMLElement {
   private readonly filterDialog = element('dialog', { className: 'map-filter' });
   private readonly filterDialogBody = element('div', { className: 'map-filter-body' });
   private readonly surfaces = new SurfaceHistory();
+  private readonly intersectionExplorer = new IntersectionExplorer(() => this.surfaces.close('intersection'),
+    (path, signal) => this.hassState!.fetchWithAuth(path, { signal }),
+    (id, index) => this.call<LayoutReport>('intersection', { packet_id: String(id), index }),
+    values => this.call<SignalWindow>('intersection_signals', values),
+    at => this.replayTime(at), () => this.hassState?.language, () => {
+      this.surfaces.close('intersection');
+      this.clearLaneSelection();
+    });
+  private laneSelection = 0;
+  private laneSource?: { packet_id: Id; index: number; layoutKey?: string; coverage?: number };
+  private readonly laneFeedback = element('div', { className: 'lane-feedback toolbar' });
   private readonly timeline = new SignalTimeline(() => this.surfaces.close('signals'),
     (filters, limit, cursor) => this.call<Page<Packet>>('list', { filters, limit, cursor }));
   private readonly toolbarObserver = new ResizeObserver(() => this.layoutMap());
   private readonly resultStatus = element('p', { className: 'form-note result-note' });
-  private readonly map = new TrafficMap(() => this.scheduleMap(), points => this.explore(points),
+  private readonly map = new TrafficMap(() => { this.scheduleMap(); this.syncLaneFeedback(); }, points => this.explore(points),
     async (path, signal) => this.hassState!.fetchWithAuth(path, { signal }),
     () => { void this.fitMap(); }, () => this.toggleExpandedMap());
   private readonly inspector = element('dialog', { className: 'inspector' });
@@ -77,7 +91,7 @@ class ItsG5Panel extends HTMLElement {
     this.openFromLocation();
   };
   private readonly onMapKey = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || this.inspector.open || this.filterDialog.open || this.timeline.dialog.open || !this.surfaces.top) return;
+    if (event.key !== 'Escape' || this.inspector.open || this.filterDialog.open || this.timeline.dialog.open || this.intersectionExplorer.dialog.open || !this.surfaces.top) return;
     event.preventDefault();
     event.stopPropagation();
     this.surfaces.close(this.surfaces.top);
@@ -146,7 +160,7 @@ class ItsG5Panel extends HTMLElement {
     this.inspector.append(element('div', { className: 'inspector-head' }, this.inspectorTitle, close), this.inspectorBody);
     this.inspector.addEventListener('cancel', event => { event.preventDefault(); this.closeInspector(); });
     this.setupMapWorkspace();
-    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.filterDialog, this.inspector, this.timeline.dialog);
+    this.frame.append(top, this.navigation, this.warnings, this.filterArea, this.content, this.filterDialog, this.inspector, this.timeline.dialog, this.intersectionExplorer.dialog);
     this.root.append(style, this.frame);
     this.root.addEventListener('keydown', event => this.onMapKey(event as KeyboardEvent));
     this.buildTab();
@@ -165,7 +179,11 @@ class ItsG5Panel extends HTMLElement {
     }
     if (changed || changedUser) this.invalidateMapTrails();
     this.hassState = hass;
-    if (changed || (wasAdmin && !hass.user?.is_admin)) this.surfaces.close('signals');
+    if (changed || changedUser || (wasAdmin && !hass.user?.is_admin)) {
+      this.surfaces.close('intersection');
+      this.surfaces.close('signals');
+      this.clearLaneSelection();
+    }
     this.map.setStorageScope(hass.user?.id);
     const isAdmin = hass.user?.is_admin === true;
     this.tabButtons.get('settings')?.toggleAttribute('hidden', !isAdmin);
@@ -192,7 +210,9 @@ class ItsG5Panel extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.surfaces.close('intersection');
     this.surfaces.close('signals');
+    this.clearLaneSelection();
     this.visibilityObserver.disconnect();
     this.onScreen = false;
     this.clearMapTrails();
@@ -211,18 +231,25 @@ class ItsG5Panel extends HTMLElement {
   private get visible(): boolean { return Boolean(this.hassState && this.isConnected && this.onScreen && !document.hidden); }
   private get paused(): boolean { return this.pausedAt != null; }
   private get canRefreshMap(): boolean { return this.range === 'live' && !this.paused && !this.packetId; }
-  private get canRefresh(): boolean { return this.canRefreshMap && !this.paged && !this.openGroups.size && !this.timeline.dialog.open; }
+  private get canRefresh(): boolean { return this.canRefreshMap && !this.paged && !this.openGroups.size && !this.timeline.dialog.open && !this.intersectionExplorer.dialog.open; }
 
   private call<T>(name: string, request: Record<string, unknown> = {}): Promise<T> {
     return this.hassState?.callWS<T>({ type: `its_g5/${name}`, ...request }) ?? Promise.reject(Error(t('failed')));
   }
 
   private time(value?: number | null): string { return localTime(value, this.hassState?.language, this.hassState?.config?.time_zone); }
+  private replayTime(value: number): string {
+    return new Intl.DateTimeFormat(this.hassState?.language, {
+      timeZone: this.hassState?.config?.time_zone, month: 'short', day: 'numeric', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
+    }).format(value / 1000);
+  }
   private date(value: string): number | undefined { return localInput(value, this.hassState?.config?.time_zone); }
   private receiver(id: string): string { return this.status?.settings?.receiver_names?.[id] ?? id; }
   private async destinations(): Promise<Destination[]> { return (await this.call<Page<Destination>>('destinations')).items; }
 
   private visibilityChanged(): void {
+    this.intersectionExplorer.setVisible(this.visible);
     if (!this.visible) {
       this.stopSubscription();
       clearTimeout(this.timer);
@@ -239,6 +266,7 @@ class ItsG5Panel extends HTMLElement {
     if (this.tab === 'map' && this.status) this.map.mount();
     this.freshnessTimer ??= window.setInterval(() => {
       if (this.tab === 'map' && this.mode === 'latest' && this.canRefreshMap) void this.loadMap();
+      void this.checkLaneSource();
     }, MAP_FRESHNESS_REFRESH_MS);
     this.openFromLocation();
   }
@@ -249,6 +277,7 @@ class ItsG5Panel extends HTMLElement {
     this.subscribing = true;
     try {
       const stop = await connection.subscribeMessage(event => {
+        if (event.kind === 'packets') this.intersectionExplorer.packetsChanged();
         if (!this.visible || this.timer !== undefined) return;
         this.timer = window.setTimeout(() => {
           this.timer = undefined;
@@ -272,6 +301,7 @@ class ItsG5Panel extends HTMLElement {
   private switchTab(tab: Tab): void {
     if (tab === this.tab) return;
     this.surfaces.closeAll();
+    this.clearLaneSelection();
     if (this.tab === 'map') {
       this.clearMapTrails();
       this.map.unmount();
@@ -361,6 +391,7 @@ class ItsG5Panel extends HTMLElement {
     });
     this.mapMode.setAttribute('aria-label', t('mapMode'));
     this.mapMode.addEventListener('change', () => {
+      this.clearLaneSelection();
       this.mode = this.mapMode.value === 'observations' ? 'observations' : 'latest';
       this.invalidateMapTrails();
       void this.loadMap();
@@ -370,18 +401,20 @@ class ItsG5Panel extends HTMLElement {
     this.mapFeedback.setAttribute('role', 'status');
     this.legend.hidden = true;
     this.trailLegend.hidden = true;
-    this.legend.append(...([
-      ['station', '◉ ↗', t('legendMobile')], ['roadside', '⌁', t('legendRsu')], ['infrastructure', '▣', t('infrastructure')],
-      ['event', '▲', t('event')], ['derived', '◇', t('derived')],
-    ]).map(([kind, symbol, label]) => {
-      const icon = element('span', { className: `key ${kind}`, text: symbol });
-      icon.setAttribute('aria-hidden', 'true');
-      return element('div', {}, icon, label);
-    }));
+    const keys = [
+      ['heading', t('legendMobile')], ['roadside', t('legendRsu')], ['mapem', 'MAPEM layout'],
+      ['spatem', 'SPATEM signals'], ['event', t('event')],
+    ] as const;
+    this.legend.append(...keys.map(([kind, label]) => {
+      const glyph = element('span', { className: 'report-glyph' });
+      glyph.append(markerIcon(kind, 0));
+      return element('div', {}, glyph, label);
+    }), element('p', { className: 'form-note', text: t('derived') + ' · dashed outline' }));
     this.legend.append(this.trailLegend);
     this.mapToolbar.append(this.mapPeriod, this.mapFilter, this.mapMode, this.mapLegend);
     this.mapChoices.hidden = true;
-    this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback);
+    this.laneFeedback.hidden = true;
+    this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback, this.laneFeedback);
     this.packetDrawer.setAttribute('aria-labelledby', 'map-packet-title');
     this.drawerHeading.id = 'map-packet-title';
     this.drawerBody.id = 'map-packet-body';
@@ -580,6 +613,7 @@ class ItsG5Panel extends HTMLElement {
       Object.assign(filters, { start_us: until - minutes[range] * 60_000_000, end_us: until });
     }
     this.camTrails = camTrails;
+    if (!onlyTrails) this.clearLaneSelection();
     this.invalidateMapTrails();
     if (onlyTrails) {
       this.syncMapToolbar();
@@ -630,6 +664,10 @@ class ItsG5Panel extends HTMLElement {
       this.applyStatus(status);
       if (this.tab === 'settings' && (rebuild || !this.content.querySelector('.settings-grid'))) this.buildSettings();
     } catch (error) {
+      if ((error as { code?: string })?.code === 'unauthorized') {
+        this.clearLaneSelection();
+        this.surfaces.close('intersection');
+      }
       if (this.tab === 'settings') this.content.replaceChildren(this.loadError(error, () => { void this.loadStatus(true); }));
       if (this.tab === 'map' && !this.status) {
         this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.loadStatus(); }));
@@ -794,6 +832,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private markerHeading(point: Observation): string {
+    if (point.mapem?.[0]) return junctionName(point.mapem[0]);
     if (point.role === 'event') {
       return point.denm_origin != null && point.denm_sequence != null
         ? `${t('event')} · ${point.denm_origin}/${point.denm_sequence}` : t('event');
@@ -811,7 +850,7 @@ class ItsG5Panel extends HTMLElement {
     const focused = this.root.activeElement;
     if (focused instanceof HTMLElement && !this.mapChoices.contains(focused)) this.returnMapFocus = focused;
     const multiple = points.length > 1;
-    const heading = multiple ? t(this.mode === 'observations' ? 'cluster' : 'positionCount', { count: points.length }) : this.markerHeading(points[0]);
+    const heading = pairedLabel(points) ?? (multiple ? t(this.mode === 'observations' ? 'cluster' : 'positionCount', { count: points.length }) : this.markerHeading(points[0]));
     const pick = element('section', { className: 'pick map-overlay' });
     const title = element('h2', { text: heading });
     title.id = 'map-choice-title';
@@ -837,10 +876,13 @@ class ItsG5Panel extends HTMLElement {
       rows.append(this.markerSummary(points[0], false));
     }
     pick.append(rows);
+    this.clearLaneSelection();
+    if (!multiple && this.layoutSource(points[0])) void this.showLanes(points[0]);
     this.mapChoices.replaceChildren(pick);
     this.mapChoices.hidden = false;
     if (showChoice) this.surfaces.open('choices', () => {
       this.mapChoices.hidden = true;
+      this.clearLaneSelection();
       this.mapChoices.replaceChildren();
       if (this.returnMapFocus?.isConnected) this.returnMapFocus.focus({ preventScroll: true });
       else this.mapCanvas.querySelector<HTMLElement>('.map-stage')?.focus({ preventScroll: true });
@@ -856,7 +898,7 @@ class ItsG5Panel extends HTMLElement {
     const summary = compactSummary(point, this.hassState?.language);
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
     const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
-      element('p', { text: subtitle }), summary ? element('strong', { text: summary }) : null, element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
+      element('p', {}, reportGlyph(point), subtitle), summary ? element('strong', { text: summary }) : null, element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
       point.message_type === 'SPATEM' ? signalGroups(point.signal_intersections) : null);
     const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
     if (point.message_type === 'SPATEM' && point.station_id != null && point.intersection_id != null) {
@@ -885,6 +927,14 @@ class ItsG5Panel extends HTMLElement {
       timeline.setAttribute('aria-haspopup', 'dialog');
       actions.append(timeline);
       row.append(note);
+    }
+    const layout = this.layoutSource(point);
+    if (layout) actions.append(button('Show layout', () => void this.showLanes(point)));
+    if (point.message_type === 'MAPEM' && point.mapem?.[0] || point.message_type === 'SPATEM' && point.index != null) {
+      actions.append(button('Explore intersection', () => this.openIntersection({
+        id: point.packet_id, received_us: point.received_us, receiver: point.receiver,
+        message_type: point.message_type ?? undefined, mapem: point.mapem,
+      }, point.mapem?.[0]?.index ?? point.index!)));
     }
     const source = point.source_packet_id;
     if (source != null && point.derived) actions.append(button(t('sourceMapem'), () => this.openPacket(source)));
@@ -950,7 +1000,9 @@ class ItsG5Panel extends HTMLElement {
       element('div', { className: 'row-body' }, element('strong', { text: summary ?? (packet.summary || label) }),
         element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
         summary && packet.error ? element('p', { text: packet.error.replaceAll('_', ' ') }) : null,
-        packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null),
+        packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null,
+        (packet.mapem?.length ?? 0) > 1 ? details('Intersections', element('ul', { className: 'intersection-lanes' },
+          ...packet.mapem!.map(entry => element('li', { text: `${junctionName(entry)} · ${junctionCounts(entry, this.hassState?.language)}` })))) : null),
       element('span', { className: 'chip', text: enumText(packet.state) }), inspect);
   }
 
@@ -1034,6 +1086,10 @@ class ItsG5Panel extends HTMLElement {
       timeline.setAttribute('aria-haspopup', 'dialog');
       head.append(timeline);
     }
+    if (row.mapem?.length === 1) {
+      const index = row.mapem[0].index;
+      head.append(button('Explore intersection', () => this.openIntersection(row, index), 'quiet'));
+    }
     head.append(button(t('open'), () => this.openPacket(row.id), 'quiet'));
     return element('article', { className: 'group-row' }, head, expansion);
   }
@@ -1047,7 +1103,94 @@ class ItsG5Panel extends HTMLElement {
       this.timeline.dismiss();
       opener()?.focus({ preventScroll: true });
     });
-    this.timeline.open(row, label, filters, value => this.time(value), value => clock.format(value / 1000), intersection);
+    this.timeline.open(row, label, filters, value => this.time(value), value => clock.format(value / 1000), intersection,
+      (packet, entry, cursor, group) => this.openIntersection(packet, entry, cursor, group));
+  }
+
+  private openIntersection(packet: Packet, index: number, cursor?: number, group?: number): void {
+    const opener = this.root.activeElement;
+    this.surfaces.open('intersection', () => {
+      this.intersectionExplorer.dismiss();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    });
+    this.intersectionExplorer.open({
+      packetId: packet.id, index, received: packet.received_us, isMapem: packet.message_type === 'MAPEM',
+      cursor, group, scope: this.effectiveFilters(), name: packet.mapem?.find(entry => entry.index === index)?.name ?? undefined,
+    }, this.status?.settings ?? {});
+  }
+
+  private layoutSource(point: Observation): { packet_id: Id; index: number } | undefined {
+    if (point.message_type === 'MAPEM' && point.mapem?.length === 1) {
+      return { packet_id: point.packet_id, index: point.mapem[0].index };
+    }
+    if (point.derived && point.source_packet_id != null && point.source_index != null) {
+      return { packet_id: point.source_packet_id, index: point.source_index };
+    }
+    return undefined;
+  }
+
+  private async showLanes(point: Observation): Promise<void> {
+    const source = this.layoutSource(point);
+    if (!source) return;
+    if (source.packet_id === this.laneSource?.packet_id && source.index === this.laneSource.index) return;
+    this.clearLaneSelection();
+    const serial = this.laneSelection;
+    this.laneSource = source;
+    this.laneFeedback.hidden = false;
+    this.laneFeedback.replaceChildren(element('span', { text: 'Loading lane layout…' }));
+    try {
+      if (point.derived && point.index != null) {
+        const window = await this.call<SignalWindow>('intersection_signals', {
+          packet_id: String(point.packet_id), index: point.index, start_us: point.received_us, end_us: point.received_us + 1,
+          sender: point.station_id ?? undefined, since_us: point.received_us,
+        });
+        if (serial !== this.laneSelection) return;
+        const match = window.items.find(item => String(item.packet_id) === String(point.packet_id));
+        if (!match?.source) throw Error(match?.reason ?? 'No matched MAPEM layout is available for this report.');
+        this.laneSource = { packet_id: match.source.packet_id, index: match.source.index };
+      }
+      const selected = this.laneSource;
+      const report = await this.call<LayoutReport>('intersection', { ...selected, packet_id: String(selected.packet_id) });
+      if (serial !== this.laneSelection) return;
+      this.laneSource.layoutKey = report.layout.layout_key;
+      this.laneSource.coverage = report.layout.lanes.filter(lane => lane.path.length).length;
+      this.map.setLanes(report.layout, () => ({}));
+      this.syncLaneFeedback();
+    } catch (error) {
+      if (serial !== this.laneSelection) return;
+      this.clearLaneSelection();
+      this.laneFeedback.hidden = false;
+      this.laneFeedback.replaceChildren(this.loadError(error, () => void this.showLanes(point)));
+    }
+  }
+
+  private async checkLaneSource(): Promise<void> {
+    const source = this.laneSource;
+    if (!source?.layoutKey) return;
+    try {
+      await this.call('intersection', { packet_id: String(source.packet_id), index: source.index, if_layout_key: source.layoutKey });
+    } catch (error) {
+      if (this.laneSource === source && ['unauthorized', 'not_found'].includes((error as { code?: string }).code ?? '')) {
+        this.clearLaneSelection();
+      }
+    }
+  }
+
+  private syncLaneFeedback(): void {
+    const source = this.laneSource;
+    if (!source?.layoutKey) return;
+    this.laneFeedback.replaceChildren(
+      source.coverage && this.map.zoom < 17 ? button('Zoom to lanes', () => this.map.fitLanes())
+        : element('span', { text: source.coverage ? 'Intersection layout selected' : 'No geographic lane paths available' }),
+      button('Clear layout', () => this.clearLaneSelection(), 'quiet'));
+  }
+
+  private clearLaneSelection(): void {
+    this.laneSelection++;
+    this.laneSource = undefined;
+    this.laneFeedback.hidden = true;
+    this.laneFeedback.replaceChildren();
+    this.map.setLanes();
   }
 
   private locationPacket(): string | undefined {
@@ -1089,6 +1232,7 @@ class ItsG5Panel extends HTMLElement {
         time: value => this.time(value), receiver: receiver => this.receiver(receiver), download: (ids, format) => this.download(ids, format),
         language: this.hassState?.language, canNotify: this.hassState?.user?.is_admin === true,
         destinations: () => this.destinations(), notify: (packetId, destination) => this.call('notify', { packet_id: String(packetId), destination }),
+        explore: (report, index) => this.openIntersection(report, index),
         link: packetId => this.packetLink(packetId), open: packetId => this.openPacket(packetId),
       }));
     }, error => {

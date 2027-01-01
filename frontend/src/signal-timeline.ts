@@ -4,12 +4,11 @@ import { errorText } from './format';
 import { signalIntersectionName, signalPhase } from './signal-groups';
 import { t } from './strings';
 
-const WINDOW_US = 60_000_000;
-const HOLD_US = 2_000_000;
+import { HOLD_US, WINDOW_US } from './intersection-replay';
 const PAGE = 500;
 const WINDOW_MS = WINDOW_US / 1000;
 
-type Sample = { at: number; phase: string };
+export type Sample = { at: number; phase: string; until?: number };
 type Segment = { start: number; end: number; phase: string };
 type Report = { intersection: SignalIntersection; lanes: Map<number, Sample[]> };
 type ReadPage = (filters: Filters, limit: number, cursor?: Cursor) => Promise<Page<Packet>>;
@@ -36,11 +35,11 @@ function collectReports(packets: Packet[]): Report[] {
     || (a.intersection.region ?? -1) - (b.intersection.region ?? -1));
 }
 
-function phaseSegments(samples: Sample[], start: number, end: number): Segment[] {
+export function phaseSegments(samples: Sample[], start: number, end: number): Segment[] {
   const segments: Segment[] = [];
   for (const [index, sample] of samples.entries()) {
     const from = Math.max(start, sample.at);
-    const to = Math.min(end, sample.at + HOLD_US, samples[index + 1]?.at ?? end);
+    const to = Math.min(end, sample.at + HOLD_US, sample.until ?? end, samples[index + 1]?.at ?? end);
     if (from >= to) continue;
     const last = segments.at(-1);
     if (last?.phase === sample.phase && last.end === from) last.end = to;
@@ -67,7 +66,7 @@ export class SignalTimeline {
   }
 
   open(group: Group, label: string, filters: Filters, date: (value: number) => string, clock: (value: number) => string,
-    intersection?: TimelineIntersection): void {
+    intersection?: TimelineIntersection, explore?: (packet: Packet, entry: number, cursor: number, group?: number) => void): void {
     this.context.textContent = label;
     const latestEnd = group.last_received_us + 1_000_000;
     const oldest = Math.floor((latestEnd - 1 - group.first_received_us) / WINDOW_US);
@@ -112,11 +111,13 @@ export class SignalTimeline {
           for (const packet of page.items) {
             const reports = intersection ? packet.signal_intersections?.filter(report =>
               report.intersection_id === intersection.intersection_id && report.region === intersection.region) : packet.signal_intersections;
-            if (reports?.length) packets.push({ ...packet, signal_intersections: reports });
+            if (reports?.length) packets.push({ ...packet, signal_intersections: reports.map(report => ({
+              ...report, index: report.index ?? packet.signal_intersections?.indexOf(report),
+            })) });
           }
           cursor = page.cursor;
         } while (cursor);
-        chart.replaceChildren(timelineChart(packets.reverse(), start, end, clock));
+        chart.replaceChildren(timelineChart(packets.reverse(), start, end, clock, explore));
       } catch (error) {
         if (sequence !== this.sequence) return;
         chart.replaceChildren(element('div', { className: 'request-error' },
@@ -137,7 +138,8 @@ export class SignalTimeline {
   }
 }
 
-function timelineChart(packets: Packet[], start: number, end: number, clock: (value: number) => string): HTMLElement {
+function timelineChart(packets: Packet[], start: number, end: number, clock: (value: number) => string,
+  explore?: (packet: Packet, entry: number, cursor: number, group?: number) => void): HTMLElement {
   const position = input('range', String(WINDOW_MS), { min: '0', max: String(WINDOW_MS), step: '100' });
   const timeLabel = element('span');
   const controls = element('label', { className: 'timeline-cursor timeline-grid' }, timeLabel, position);
@@ -148,7 +150,9 @@ function timelineChart(packets: Packet[], start: number, end: number, clock: (va
   const lanes: { segments: Segment[]; value: HTMLElement }[] = [];
   const percent = (time: number) => (time - start) * 100 / (end - start);
 
+  let cursorTime = start;
   const read = (at: number) => {
+    cursorTime = at;
     chart.style.setProperty('--timeline-cursor', `${percent(at)}%`);
     const time = clock(at);
     timeLabel.textContent = t('signalReadAt', { time });
@@ -171,6 +175,15 @@ function timelineChart(packets: Packet[], start: number, end: number, clock: (va
   for (const { intersection, lanes: samples } of collectReports(packets)) {
     const heading = element('h3', { text: signalIntersectionName(intersection) });
     const list = element('ul', { className: 'timeline-lanes' });
+    const opens = (group?: number) => {
+      const match = (packet: Packet) => packet.signal_intersections?.some(report =>
+        report.region === intersection.region && report.intersection_id === intersection.intersection_id);
+      const packet = packets.findLast(packet => packet.received_us <= cursorTime && match(packet))
+        ?? packets.find(match);
+      const entry = packet?.signal_intersections?.findIndex(report =>
+        report.region === intersection.region && report.intersection_id === intersection.intersection_id);
+      if (packet && entry != null && entry >= 0) explore?.(packet, packet.signal_intersections?.[entry].index ?? entry, cursorTime, group);
+    };
     for (const [group, observations] of [...samples].sort(([a], [b]) => a - b)) {
       const segments = phaseSegments(observations, start, end);
       if (!segments.length) continue;
@@ -192,9 +205,9 @@ function timelineChart(packets: Packet[], start: number, end: number, clock: (va
       }
       const value = element('span', { className: 'timeline-phase' });
       lanes.push({ segments, value });
-      list.append(element('li', { className: 'timeline-grid' }, element('span', { text: t('signalGroup', { group }) }), track, value));
+      list.append(element('li', { className: 'timeline-grid' }, explore ? button(t('signalGroup', { group }), () => opens(group), 'quiet') : element('span', { text: t('signalGroup', { group }) }), track, value));
     }
-    if (list.childElementCount) chart.append(element('section', { className: 'timeline-intersection' }, heading, list));
+    if (list.childElementCount) chart.append(element('section', { className: 'timeline-intersection' }, heading, explore ? button('Explore intersection', () => opens()) : null, list));
   }
   if (!lanes.length) return element('p', { className: 'empty', text: t('signalEmpty') });
   const latest = Math.max(start, packets.at(-1)?.received_us ?? start);

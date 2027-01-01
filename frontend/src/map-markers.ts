@@ -10,9 +10,9 @@ const SYMBOLS = {
   station: 'M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z',
   heading: 'M12 3 6 19l6-3 6 3-6-16Z',
   roadside: 'M12 14v7m-3 0h6M9 10a3 3 0 0 1 6 0 3 3 0 1 1-6 0Zm-3 5a8 8 0 0 1 0-10m12 0a8 8 0 0 1 0 10',
-  infrastructure: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm4 4v.5m0 4.25v.5m0 4.25v.5',
+  mapem: 'M8 21V13C8 10 5 7 3 6M12 21V3M16 21V13C16 10 19 7 21 6',
+  spatem: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 7h.01M12 12h.01M12 17h.01',
   event: 'M12 4 3 20h18L12 4Zm0 6v4m0 2.5v.5',
-  derived: 'M12 3 3 12l9 9 9-9-9-9Z',
 };
 
 type Kind = keyof typeof SYMBOLS;
@@ -28,9 +28,10 @@ type MarkerSet = {
 type Group = { points: Observation[]; x: number; y: number };
 
 function markerKind(point: Observation): Kind {
-  if (point.derived) return 'derived';
+  if (point.message_type === 'SPATEM') return 'spatem';
+  if (point.message_type === 'MAPEM') return 'mapem';
   if (point.role === 'event') return 'event';
-  if (point.role === 'intersection') return 'infrastructure';
+  if (point.role === 'intersection') return 'mapem';
   if (Number(point.station_type) === 15) return 'roadside';
   return point.heading != null && Number.isFinite(point.heading) ? 'heading' : 'station';
 }
@@ -44,17 +45,39 @@ export function closestLongitude(longitude: number, around: number): number {
   return longitude + 360 * Math.round((around - longitude) / 360);
 }
 
-function icon(kind: Kind, heading?: number | null): SVGSVGElement {
+export function markerIcon(kind: Kind, heading?: number | null): SVGSVGElement {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
+  svg.dataset.glyph = kind;
   if (kind === 'heading') svg.style.transform = `rotate(${heading}deg)`;
   const path = document.createElementNS(namespace, 'path');
   path.setAttribute('d', SYMBOLS[kind]);
   svg.append(path);
   return svg;
+}
+
+function coLocated(points: Observation[]): boolean {
+  const first = points[0];
+  return points.every(point => point.latitude === first.latitude && (point.longitude - first.longitude) % 360 === 0);
+}
+
+export function pairedLabel(points: Observation[]): string | undefined {
+  if (!points.some(point => point.message_type === 'MAPEM') || !points.some(point => point.message_type === 'SPATEM') ||
+      !coLocated(points)) return undefined;
+  const first = points[0];
+  const shared = first.intersection_id != null && points.every(point =>
+    first.region === point.region && first.intersection_id === point.intersection_id);
+  return `${shared ? `Intersection ${first.intersection_id}` : 'Overlapping reports'} · MAPEM layout and SPATEM signals`;
+}
+
+export function reportGlyph(point: Observation): HTMLElement {
+  const wrapper = document.createElement('span');
+  wrapper.className = 'report-glyph';
+  wrapper.append(markerIcon(markerKind(point), point.heading));
+  return wrapper;
 }
 
 function groups(map: LeafletMap, points: Observation[], clustered: boolean): Map<string, Group> {
@@ -86,14 +109,14 @@ export class TrafficMarkers {
     let transferFocus: Set<string> | undefined;
     const retained = new Set<string>();
     const selection = groups(this.map, points, clustered);
-    for (const { points, x, y } of selection.values()) {
+    for (const [key, { points, x, y }] of selection) {
       const keys = new Set(points.map(observationKey));
-      const key = JSON.stringify([...keys].sort());
-      const location = points.length === 1
+      const location = coLocated(points)
         ? latLng(points[0].latitude, closestLongitude(points[0].longitude, this.map.getCenter().lng))
         : this.map.unproject([x / points.length, y / points.length]);
       const entry = this.markers.get(key) ?? this.add(key, keys, location);
       entry.points = points;
+      entry.keys = keys;
       if (!entry.layer.getLatLng().equals(location)) entry.layer.setLatLng(location);
       this.describe(entry, clustered, truncated, live);
       retained.add(key);
@@ -115,8 +138,7 @@ export class TrafficMarkers {
       const entry = this.markers.get(key);
       if (!entry) return;
       if (entry.points.length > 1 && this.map.getZoom() < this.map.getMaxZoom() &&
-        entry.points.some(point => point.latitude !== entry.points[0].latitude ||
-          Math.abs(point.longitude - entry.points[0].longitude) % 360 > 0)) {
+        !coLocated(entry.points)) {
         this.refine(entry.points);
       } else this.choose(entry.points);
     }, 'g5-marker');
@@ -134,20 +156,38 @@ export class TrafficMarkers {
     const first = entry.points[0];
     const kind = markerKind(first);
     const count = entry.points.length;
-    const name = kind === 'station' || kind === 'heading' ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : t(kind);
+    const name = kind === 'station' || kind === 'heading' ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
     const countLabel = clustered ? truncated ? 'loadedObservations' : 'cluster' : truncated ? 'loadedPositions' : 'positionCount';
+    const paired = pairedLabel(entry.points);
     const label = count > 1
-      ? t(countLabel, { count })
-      : [name, first.message_type ?? t('unknown'), messageLabel(first), first.receiver].filter(Boolean).join(' · ');
-    const style = count > 1 ? `cluster/${count}/${truncated}` : `${kind}/${first.heading}`;
+      ? [paired, t(countLabel, { count })].filter(Boolean).join(' · ')
+      : [name, first.message_type ?? t('unknown'), messageLabel(first), first.receiver,
+        first.derived ? t('derived') : null].filter(Boolean).join(' · ');
+    const style = count > 1 ? `${paired ?? 'cluster'}/${count}/${truncated}`
+      : `${kind}/${first.heading}/${first.derived}`;
     entry.control.title = label;
     entry.control.setAttribute('aria-label', label);
     entry.control.classList.toggle('is-aging', live && count === 1 && (kind === 'heading' || kind === 'station') &&
       Date.now() - first.received_us / 1000 > 30_000);
     if (style === entry.style) return;
     entry.style = style;
-    entry.control.dataset.kind = count > 1 ? 'cluster' : kind;
-    entry.control.replaceChildren(count > 1 ? `${count}${truncated ? '+' : ''}` : icon(kind, first.heading));
+    entry.control.dataset.kind = paired ? 'paired' : count > 1 ? 'cluster' : kind;
+    entry.control.classList.toggle('is-derived', count === 1 && first.derived === true);
+    const size = paired ? [64, 44] : [SIZE, SIZE];
+    const anchor = entry.layer.getElement();
+    if (anchor) {
+      anchor.style.width = `${size[0]}px`;
+      anchor.style.height = `${size[1]}px`;
+      anchor.style.marginLeft = `${-size[0] / 2}px`;
+      anchor.style.marginTop = `${-size[1] / 2}px`;
+    }
+    const badge = document.createElement('span');
+    badge.className = 'marker-count';
+    badge.textContent = `${count}${truncated ? '+' : ''}`;
+    entry.control.replaceChildren(...(paired
+      ? [markerIcon('mapem'), markerIcon('spatem'), ...(count > 2 || truncated ? [badge] : [])]
+      : [count > 1 ? badge.textContent : markerIcon(kind, first.heading)]));
+
   }
 
   clear(): void {

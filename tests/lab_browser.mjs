@@ -93,7 +93,7 @@ try {
   const { receiver_suffix: fixtureSuffix } = JSON.parse(
     lab("python", "/lab/tests/lab_smoke.py", "--native-browser").trim().split("\n").at(-1),
   );
-  const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: "dark", acceptDownloads: true });
   await monitorRejections(desktop);
   const page = ownerPage = await desktop.newPage();
   const pageErrors = [];
@@ -122,13 +122,27 @@ try {
   await panel.locator(".g5-marker").first().waitFor();
   await waitForStreetTiles(panel);
   await page.screenshot({ path: out("desktop-map.png") });
+  const pair = panel.getByRole("button", { name: /MAPEM layout and SPATEM signals/ });
+  assert.deepEqual(await pair.locator("svg").evaluateAll(nodes => nodes.map(node => node.dataset.glyph)), ["mapem", "spatem"]);
+  await pair.click();
+  const mapemReport = panel.locator(".pick article").filter({ hasText: "MAPEM" }).filter({ hasNotText: "SPATEM" });
+  await mapemReport.getByRole("button", { name: "Explore intersection" }).click();
+  const junction = panel.getByRole("dialog", { name: "Intersection Explorer" });
+  await junction.getByText("2 of 2 lane paths available", { exact: false }).waitFor();
+  await junction.getByRole("button", { name: "Connection diagram" }).click();
+  await junction.getByRole("combobox", { name: "Signal group" }).selectOption("1");
+  await junction.getByRole("button", { name: "Go live" }).click();
+  await junction.getByText(/^Live ·/).waitFor();
+  await page.keyboard.press("Escape");
+  await junction.waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
 
   const navigation = panel.getByRole("navigation");
   await filters.click();
   await filter.getByRole("combobox", { name: /^Message type/ }).selectOption("SPATEM");
   await filter.getByRole("button", { name: "Apply filters", exact: true }).click();
   await panel.getByRole("button", { name: "Fit points", exact: true }).click();
-  await panel.locator(".g5-marker[data-kind=derived]").first().click();
+  await panel.locator(".g5-marker[data-kind=spatem].is-derived").first().click();
   await panel.locator(".pick").getByRole("button", { name: "Source MAPEM" }).waitFor();
   await panel.locator(".pick").getByRole("button", { name: "Inspect packet" }).click();
   const inspector = panel.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Close packet inspector" }) });
@@ -156,12 +170,40 @@ try {
     await addMapDashboard(page, "Map", defaultMap, { strategy: { type: "map" } });
   }
   await showNativeMap(page, defaultMap, shared);
-  await page.screenshot({ path: out("native-map.png") });
   const sourceCard = "its-g5-lab-source";
   await addMapDashboard(page, "ITS-G5 locations", sourceCard, {
     views: [{ title: "ITS-G5 locations", cards: [{ type: "map", geo_location_sources: ["its_g5"] }] }],
   });
   await showNativeMap(page, sourceCard, shared);
+  const iconCard = "its-g5-lab-icons";
+  await addMapDashboard(page, "ITS-G5 locations", iconCard, {
+    views: [{ title: "ITS-G5 locations", type: "panel", cards: [{
+      type: "map", cluster: false, geo_location_sources: [{ source: "its_g5", label_mode: "icon" }],
+    }] }],
+  });
+  await showNativeMap(page, iconCard, shared);
+  const nativeMap = page.locator("hui-map-card ha-map");
+  const nativeIcons = nativeMap.locator("ha-entity-marker ha-state-icon");
+  await nativeIcons.first().waitFor();
+  await nativeIcons.first().locator("ha-svg-icon svg path").waitFor({ state: "attached" });
+  const glyphs = await nativeIcons.evaluateAll(nodes => nodes.map(node => {
+    const findPath = root => {
+      if (!root) return undefined;
+      const path = root.querySelector("svg path");
+      if (path) return path.getAttribute("d");
+      for (const child of root.querySelectorAll("*")) {
+        const nested = findPath(child.shadowRoot);
+        if (nested) return nested;
+      }
+    };
+    return [node.stateObj?.attributes.icon, findPath(node.shadowRoot)];
+  }));
+  const expectedGlyphs = new Map(glyphs.filter(([icon, path]) => icon && path));
+  for (const icon of ["mdi:radio-tower", "mdi:directions-fork", "mdi:excavator"]) assert(expectedGlyphs.has(icon), icon);
+  assert.equal(new Set(expectedGlyphs.values()).size, 3);
+  await page.waitForFunction(() => document.querySelector("home-assistant")?.hass.themes.darkMode);
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: out("native-map.png") });
 
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -198,7 +240,7 @@ try {
   const download = await downloadPromise;
   assert.equal((await readFile(await download.path())).toString("hex"), session.restart_sample.raw_hex);
   assert.deepEqual(pageErrors, [], socketErrors.join(", "));
-  console.log("Explorer, the standard Home Assistant Map, the source-only map card, and the mobile packet download passed.");
+  console.log("Intersection Explorer, the stock and icon-mode Home Assistant maps, and the mobile byte download passed.");
   console.log(JSON.stringify({ mapReadyAfterLoginMs: mapReadyMs, mobilePacketReadyMs: packetReadyMs }));
 } catch (error) {
   if (ownerPage) await ownerPage.screenshot({ path: out("browser-failure.png") }).catch(() => undefined);

@@ -353,3 +353,46 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 
 .trail-legend { max-width:22ch; margin-top:5px; border-top:1px solid var(--line); padding-top:5px; }
 .trail-limit { flex-basis:100%; }
+
+.intersection-explorer { width:min(1090px,95vw); max-width:none; height:min(860px,92dvh); padding:0;
+  border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 12px 40px var(--shade); }
+.intersection-explorer::backdrop { background:var(--shade); }
+.intersection-explorer[open] { display:flex; flex-direction:column; }
+.intersection-explorer h2,.intersection-explorer h3,.intersection-explorer p { margin:0; }
+.intersection-explorer .inspector-head p { margin-top:.3rem; }
+.junction-body { display:grid; gap:1rem; padding:1rem; overflow:auto; min-width:0; }
+.junction-workspace { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:1rem; }
+.junction-views,.junction-connections { min-width:0; }
+.junction-views > .form-note { margin-top:.35rem; }
+.junction-map { height:340px; margin-top:.5rem; border:1px solid var(--line); border-radius:12px; }
+.junction-connections > label,.junction-replay > label { display:block; margin-block:.45rem; }
+.junction-connections summary { cursor:pointer; font-weight:650; }
+.junction-rows { max-height:346px; overflow:auto; }
+.junction-rows section,.junction-diagram { border:1px solid var(--line); border-radius:10px; padding:.55rem; margin-block:.4rem; }
+.junction-rows ul,.junction-diagram ul,.intersection-lanes { list-style:none; padding:0; margin:.3rem 0; }
+.junction-rows li,.junction-diagram li,.intersection-lanes li { border-top:1px solid var(--line); padding:.3rem; }
+.junction-rows li,.junction-diagram li { display:flex; gap:.3rem .6rem; align-items:center; flex-wrap:wrap; }
+.junction-rows button,.junction-diagram button { text-align:start; white-space:normal; }
+.junction-active,.junction-workspace button[aria-pressed=true] { outline:2px solid var(--accent-strong); outline-offset:-2px; border-radius:8px; }
+.junction-diagram { max-height:340px; overflow:auto; min-height:9rem; }
+.junction-replay { display:grid; gap:.45rem; }
+.junction-replay input[type=range] { width:100%; min-width:0; }
+.junction-phase-track { cursor:pointer; min-height:16px; }
+.junction-signals { display:flex; gap:.25rem; flex-wrap:wrap; }
+.layout-facts { font-size:.9rem; }
+.layout-facts p { margin:.25rem 0; }
+.lane-feedback { position:absolute; inset:auto auto max(.5rem,env(safe-area-inset-bottom)) .5rem; z-index:510;
+  color:var(--text); background:var(--surface); padding:.35rem; border-radius:10px; box-shadow:0 2px 6px var(--shade); }
+@media (max-width:620px) {
+  .intersection-explorer { width:100vw; height:100dvh; max-height:100dvh; margin:0; border-radius:0; }
+  .junction-body { padding:.65rem; }
+  .junction-workspace { grid-template-columns:minmax(0,1fr); gap:.45rem; }
+  .junction-map,.junction-diagram { height:240px; }
+  .junction-rows { max-height:220px; }
+  .junction-replay button,.junction-views button,.junction-rows button,.junction-diagram button { min-height:44px; }
+  .lane-feedback { inset:auto .4rem 1.1rem .4rem; }
+}
+
+.junction-diagram .diagram-link { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(4.5rem,auto);
+  align-items:center; gap:.3rem; width:100%; }
+.junction-diagram .diagram-link small { text-align:end; }

@@ -68,6 +68,19 @@ const signalReports = [
 ];
 const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, region: 3, role: 'intersection', derived: true,
   source_packet_id: '3', signal_intersections: signalReports.slice(0, 1) };
+const testSummary = { index: 0, region: 3, intersection_id: 42, revision: 4, name: '<img> Test Junction',
+  lane_count: 2, connection_count: 1, signal_group_count: 1, resolved_connection_count: 1, lane_types: { vehicle: 2 }, layout_key: 'fixture' };
+const testLink = { from_lane: 1, to_lane: 2, maneuvers: ['Left'], signal_group: 1, connection_id: 5, target_status: 'local' };
+const testLayout = { ...testSummary, reference_point: [50.09, 14.43], message_revision: 4, speed_limits: [], lanes: [
+  { lane_id: 1, type: 'vehicle', directions: ['ingress'], maneuvers: [], path: [[50.09002, 14.43], [50.0903, 14.43]], connections: [testLink] },
+  { lane_id: 2, type: 'vehicle', directions: ['egress'], maneuvers: [], path: [[50.08998, 14.43], [50.0897, 14.43]], connections: [] },
+] };
+const geometryTime = Math.floor((Date.now() * 1000 - 120_000_000) / 60_000_000) * 60_000_000 + 5_000_000;
+const mapemPacket = { ...packet, id: '3', message_type: 'MAPEM', received_us: geometryTime, mapem: [testSummary],
+  intersection_layouts: [testLayout], locations: [intersection] };
+const testSignals = [1, 2, 6].map((offset, index) => ({ packet_id: String(800 + index), received_us: geometryTime + offset * 1e6,
+  revision: 4, station_id: 53, groups: [{ group: 1, phase: index === 1 ? 'protected-Movement-Allowed' : 'stop-And-Remain' }],
+  source: { packet_id: '3', index: 0, layout_key: 'fixture', station_id: 7 } }));
 const signalPacket = { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing',
   signal_intersections: signalReports };
 const signalHistory = [signalPacket, ...[-1, -4, -8, -9, -10, -130].map((seconds, index) => ({
@@ -90,7 +103,8 @@ const friendlyPackets = [friendlyBus, stopped, roadworks, unknownEvent, cancelle
 if (scenario.has('friendly')) points.splice(0, points.length,
   { ...observation, cam: friendlyBus.cam, station_type: friendlyBus.station_type },
   { ...hazard, latitude: observation.latitude, longitude: observation.longitude, packet_id: roadworks.id, denm: roadworks.denm });
-if (scenario.has('signals-overlap')) points.push({ ...intersection, latitude: derived.latitude });
+if (scenario.has('junction')) points.splice(0, points.length, { ...intersection, latitude: 50.09, region: 3, mapem: [testSummary], received_us: geometryTime });
+if (scenario.has('signals-overlap')) points.push({ ...intersection, latitude: derived.latitude, region: derived.region, intersection_id: derived.intersection_id });
 if (scenario.has('wide')) {
   for (let index = 0; index < 501; index++) points.push({ ...observation, packet_id: String(100 + index) });
   points.push({ ...intersection, packet_id: '25', latitude: 48.21, longitude: 16.37 });
@@ -143,6 +157,7 @@ const hass = {
           has_locations: selected.length > 0, has_positions: selected.length > 0, ...trail };
       }
       case 'its_g5/groups':
+        if (scenario.has('junction')) return { items: [{ ...group, ...mapemPacket }] };
         if (scenario.has('friendly')) return { items: friendlyPackets.map(packet => ({ ...group, ...packet })) };
         return { items: scenario.has('signals') ? [signalGroup] : [group, positionless] };
       case 'its_g5/list': {
@@ -155,7 +170,10 @@ const hass = {
         return { items, cursor: offset + items.length < matches.length ? [items.at(-1).received_us, items.at(-1).id] : null };
       }
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
+      case 'its_g5/intersection': return { packet_id: '3', layout: testLayout };
+      case 'its_g5/intersection_signals': return { items: testSignals.filter(report => report.received_us >= request.start_us - 2e6 && report.received_us < request.end_us), sender: 53, senders: [53], server_time_us: Date.now() * 1000, intersection_id: 42, region: 3 };
       case 'its_g5/detail':
+        if (scenario.has('junction') && request.packet_id === '3') return mapemPacket;
         if (scenario.has('friendly')) return friendlyPackets.find(packet => packet.id === request.packet_id);
         if (request.packet_id === packet.id) return packet;
         if (scenario.has('signals') && request.packet_id === derived.packet_id) return signalPacket;
@@ -432,7 +450,7 @@ test('drawer and filter sheet remain usable on narrow landscape and close with B
     await sheet.getByRole('button', { name: 'Apply filters' }).click();
     await sheet.waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Filters (1)', exact: true }).waitFor();
-    await page.getByRole('button', { name: /Intersection location.*MAPEM/ }).click();
+    await page.getByRole('button', { name: /Intersection layout.*MAPEM/ }).click();
     const pick = page.getByRole('region', { name: 'Intersection 42' });
     await pick.getByRole('button', { name: 'Related messages' }).waitFor();
     await page.keyboard.press('Escape');
@@ -510,7 +528,7 @@ test('derived positions link to source geometry and DENM reports open their acti
   await runBrowser(async (browser, url) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
     await page.goto(url + '?grid&roles');
-    const marker = page.getByRole('button', { name: /Derived from MAPEM.*SPATEM/ });
+    const marker = page.getByRole('button', { name: /SPATEM.*Derived from MAPEM/ });
     await marker.click();
     const markerDetails = page.getByRole('region', { name: 'Intersection 42' });
     await markerDetails.getByText(/Derived from MAPEM.*Signed · unverified/).waitFor();
@@ -543,8 +561,10 @@ test('SPATEM phases and timeline are visible in overlapping map reports and pack
   await runBrowser(async (browser, url) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(url + '?grid&signals&signals-overlap');
-    await page.getByRole('button', { name: '2 positions', exact: true }).click();
-    const choices = page.getByRole('region', { name: '2 positions' });
+    const pair = page.getByRole('button', { name: 'Intersection 42 · MAPEM layout and SPATEM signals · 2 positions' });
+    assert.deepEqual(await pair.locator('svg').evaluateAll(nodes => nodes.map(node => node.dataset.glyph)), ['mapem', 'spatem']);
+    await pair.click();
+    const choices = page.getByRole('region', { name: 'Intersection 42 · MAPEM layout and SPATEM signals' });
     const marker = choices.getByRole('article').filter({ hasText: 'SPATEM' });
     const mapSummary = marker.locator('.signal-groups > summary');
     await mapSummary.getByText('2 reported groups', { exact: true }).waitFor();
@@ -801,5 +821,52 @@ test('CAM trails stay empty when matching reports have no coordinates', async ()
     await page.waitForFunction(() => window.requests.some(request => request.cam_trails && request.bounds));
     await page.getByText('Packets received without usable positions.').waitFor();
     assert.equal(await page.locator('.cam-trail').count(), 0);
+  });
+});
+
+test('Intersection Explorer starts at the MAPEM report and replays matched phases without moving the main map', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    await page.goto(url + '?grid&junction');
+    await page.getByRole('button', { name: 'Fit points', exact: true }).click();
+    await page.getByRole('button', { name: /Intersection layout.*MAPEM.*Test Junction/ }).tap();
+    const sheet = page.getByRole('region', { name: '<img> Test Junction · Intersection 42' });
+    await sheet.getByRole('button', { name: 'Explore intersection' }).waitFor();
+    assert.equal(await sheet.locator('img').count(), 0);
+    const previousBounds = await currentViewport(page);
+    await page.getByRole('button', { name: 'Zoom to lanes' }).click();
+    const map = page.locator('.map-canvas');
+    await map.locator('.lane-path').first().waitFor({ state: 'attached' });
+    await page.waitForFunction(previous => {
+      const current = window.requests.findLast(request => request.type === 'its_g5/map' && request.bounds)?.bounds;
+      return current && (!previous || current[2] - current[0] < previous[2] - previous[0]);
+    }, previousBounds);
+    const before = await currentViewport(page);
+    await sheet.getByRole('button', { name: 'Explore intersection' }).click();
+    const explorer = page.getByRole('dialog', { name: 'Intersection Explorer' });
+    await explorer.getByText('2 of 2 lane paths available', { exact: false }).waitFor();
+    await explorer.getByText('Group 1 · No report', { exact: true }).waitFor();
+    await explorer.getByRole('button', { name: 'Connection diagram' }).click();
+    await explorer.getByRole('combobox', { name: 'Signal group' }).selectOption('1');
+    const scrub = explorer.getByRole('slider', { name: 'Replay cursor' });
+    await scrub.evaluate(el => { el.value = '7000'; el.dispatchEvent(new Event('input')); });
+    await explorer.getByText('Group 1 · Protected green', { exact: true }).waitFor();
+    await explorer.locator('.junction-diagram').getByText('Protected green', { exact: true }).waitFor();
+    await explorer.getByRole('button', { name: 'Lane layout', exact: true }).click();
+    const selectedLanes = explorer.locator('.lane-selected');
+    await selectedLanes.first().waitFor({ state: 'attached' });
+    assert.equal(await selectedLanes.count(), 2);
+    await scrub.evaluate(el => { el.value = '9000'; el.dispatchEvent(new Event('input')); });
+    await explorer.getByText('Group 1 · No report', { exact: true }).waitFor();
+    await explorer.getByRole('button', { name: 'Go live' }).click();
+    await explorer.getByText(/^Live ·/).waitFor();
+    await explorer.getByRole('button', { name: 'Original report' }).click();
+    await explorer.getByText(/^Archive ·/).waitFor();
+    await page.goBack();
+    await explorer.waitFor({ state: 'hidden' });
+    assert.deepEqual(center(await currentViewport(page)), center(before));
+    assert.deepEqual(await page.evaluate(() => document.querySelector('its-g5-panel').shadowRoot.activeElement?.textContent),
+      'Explore intersection');
+    await page.close();
   });
 });

@@ -276,3 +276,32 @@ test('CAM trails wrap beside their marker without changing fit or intercepting c
     assert.equal(await path.count(), 0);
   });
 });
+
+test('co-located MAPEM and SPATEM keep an exact anchor and stable focus as composition changes', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true, colorScheme: 'dark' });
+    await page.goto(url);
+    const points = observations.map((point, index) => ({ ...point, role: 'intersection', intersection_id: 42, region: 0,
+      message_type: index ? 'SPATEM' : 'MAPEM', derived: Boolean(index) }));
+    const push = (points, options = {}) => page.evaluate(([points, options]) =>
+      engine.update(points, options.clustered ?? false, options.truncated ?? false), [points, options]);
+    await push(points);
+    const marker = page.locator('.g5-marker');
+    await marker.focus();
+    await marker.press('Space');
+    assert.deepEqual(await page.evaluate(() => stats.choices), [[1, 2]]);
+    assert.equal(await marker.getAttribute('aria-label'), 'Intersection 42 · MAPEM layout and SPATEM signals · 2 positions');
+    const point = await marker.locator('..').evaluate(node => node.style.transform);
+    await push([points[1]]);
+    assert.equal(await marker.getAttribute('data-kind'), 'spatem');
+    assert.equal(await marker.evaluate(node => node.getRootNode().activeElement === node), true);
+    assert.equal(await marker.locator('..').evaluate(node => node.style.transform), point);
+    await push([points[0], { ...points[1], message_type: 'CAM' }]);
+    assert.equal(await marker.getAttribute('aria-label'), '2 positions');
+    await push([{ ...points[0], intersection_id: 43 }, points[1]], { clustered: true, truncated: true });
+    assert.match(await marker.getAttribute('aria-label'), /^Overlapping reports · MAPEM layout and SPATEM signals/);
+    assert.deepEqual(await marker.locator('svg').evaluateAll(nodes => nodes.map(node => node.dataset.glyph)), ['mapem', 'spatem']);
+    assert.equal(await marker.locator('.marker-count').textContent(), '2+');
+    await page.close();
+  });
+});

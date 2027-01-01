@@ -145,8 +145,8 @@ class TestArchive(unittest.TestCase):
     def test_signal_reports_are_scoped_to_the_packet_and_map_intersection(self):
         stops = [{"group": 1, "phase": "stop-And-Remain"}]
         greens = [{"group": 1, "phase": "protected-Movement-Allowed"}]
-        reports = [{"region": 3, "intersection_id": key, "groups": groups}
-                   for key, groups in ((21, stops), (22, greens), (23, stops))]
+        reports = [{"region": 3, "intersection_id": key, "groups": groups, "index": index}
+                   for index, (key, groups) in enumerate(((21, stops), (22, greens), (23, stops)))]
         self.sample(10, station=100, message="MAPEM", locations=[
             {"role": "intersection", "region": 3, "intersection_id": key, "revision": 4,
              "latitude": 50 + key / 100, "longitude": 14}
@@ -520,3 +520,78 @@ class TestArchive(unittest.TestCase):
         self.assertNotIn(0, [t["station_id"] for t in page["trails"]])
         self.assertTrue(self.archive.map_points({"station_id": 20}, bounds=bounds, cam_trails=True)["trails_truncated"])
         self.assertFalse(self.archive.map_points({"station_id": 0}, bounds=bounds, cam_trails=True)["trails_truncated"])
+
+    def test_mapem_v6_upgrade_preserves_packets_and_reference_indexes(self):
+        from tools.fixtures import _mapem, frame
+
+        self.archive.close()
+        self.path.unlink()
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:6]):
+            self.open_archive()
+        payload = frame(2003, _mapem(multiple=True))
+        result = decode(payload, include_tree=False)
+        old, missing, failed, latest, deleted = self.archive.insert_many([
+            self.record(at, payload=payload) for at in range(10, 15)
+        ])
+        for packet in (old, missing, failed, deleted):
+            self.archive.save_decode(packet, {**result, "version": "1.0.3"})
+        self.archive.save_decode(failed, {"message_type": "MAPEM", "version": "1.0.3", "state": "malformed"})
+        self.archive.delete_range(14, 15)
+        self.archive.close()
+        self.open_archive()
+        assert [row["id"] for row in self.archive.pending()] == [latest]
+        self.archive.save_decode(latest, result)
+        assert [row["id"] for row in self.archive.pending()] == [old, missing]
+        self.archive.save_decode(old, result)
+        self.archive.close()
+        self.open_archive()
+        assert [row["id"] for row in self.archive.pending()] == [missing]
+        self.archive.save_decode(missing, {**result, "locations": result["locations"][1:]})
+        assert self.archive.pending() == []
+        assert self.archive.detail(old)["payload"] == self.archive.detail(missing)["payload"] == payload
+        assert self.archive.detail(deleted) is None
+        assert len(self.archive.detail(missing)["references"]) == 2
+        filtered = {"ids": [missing]}
+        assert len(self.archive.query(filtered)["items"][0]["mapem"]) == 2
+        assert len(self.archive.groups(filtered)["items"][0]["mapem"]) == 2
+        for mode in ("latest", "observations"):
+            point, = self.archive.map_points(filtered, mode=mode)["items"]
+            assert point["mapem"][0]["index"] == 1
+            assert point["mapem"][0]["intersection_id"] == 2502
+
+    def test_signal_window_historical_matching_paginates_and_checks_topology(self):
+        from tools.fixtures import _mapem, _spatem, frame, replay_frames
+
+        def store(at, payload, receiver="north", publisher=None):
+            packet, = self.archive.insert_many([self.record(at, receiver, payload)])
+            result = decode(payload, include_tree=False)
+            self.archive.save_decode(packet, result if publisher is None else {**result, "station_id": publisher})
+            return packet
+
+        start = 10_000_000
+        geometry, red, green, changed, changed_signal = [
+            store(start + offset, payload) for offset, payload in zip((0, 0, 100, 200, 300), replay_frames(), strict=True)
+        ]
+        other = store(start + 50, frame(2003, _mapem(group=5)), receiver="south")
+        duplicate_time = store(start + 300, frame(2003, _mapem(revision=5, group=3)))
+        next_signal = store(start + 300, frame(2004, _spatem(revision=5, group=3)))
+        conflict = store(start + 310, frame(2003, _mapem(revision=5, group=2)), publisher=50)
+        unresolved = store(start + 320, frame(2004, _spatem(revision=5, group=3, station=85)))
+        later = store(start + 500, frame(2003, _mapem(revision=5, group=3)), publisher=50)
+        page = self.archive.intersection_signals(geometry, 0, start, start + 350, None, 2, None)
+        assert page["senders"] == [85, 12310] and page["items"] == []
+        page = self.archive.intersection_signals(geometry, 0, start, start + 350, 12310, 2, None)
+        assert [row["packet_id"] for row in page["items"]] == [red, green]
+        assert [row["source"]["packet_id"] for row in page["items"]] == [geometry, geometry]
+        page = self.archive.intersection_signals(geometry, 0, start, start + 350, 12310, 2, page["cursor"])
+        assert [row["packet_id"] for row in page["items"]] == [changed_signal, next_signal]
+        assert [row["source"]["packet_id"] for row in page["items"]] == [changed, duplicate_time]
+        assert page["items"][0]["source"]["layout_key"] != page["items"][1]["source"]["layout_key"]
+        page = self.archive.intersection_signals(unresolved, 0, start, start + 600, None, 500, None)
+        report, = page["items"]
+        assert report["packet_id"] == unresolved and "disagree" in report["reason"]
+        assert self.archive.intersection_signals(geometry, 1, start, start + 600, 12310, 500, None)["items"] == []
+        self.archive.delete_range(start + 200, start + 201)
+        after = self.archive.intersection_signals(geometry, 0, start, start + 350, 12310, 500, None)["items"]
+        assert next(row for row in after if row["packet_id"] == changed_signal).get("source") is None
+        assert all(candidate not in [row.get("source", {}).get("packet_id") for row in after] for candidate in (other, conflict, later))

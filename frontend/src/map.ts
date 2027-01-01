@@ -1,6 +1,7 @@
 import { DomEvent, GridLayer, LatLngBoundsExpression, layerGroup, LayerGroup, map as leafletMap, Map as LeafletMap, Point, polyline } from 'leaflet';
 import upstreamCss from 'leaflet/dist/leaflet.css';
-import { Bounds, CamTrail, Observation, Settings } from './contracts';
+import { Bounds, CamTrail, IntersectionLayout, Observation, Settings } from './contracts';
+import { LaneOverlay, MovementStyle, unwrapPath } from './lane-overlay';
 import { button, element } from './dom';
 import { closestLongitude, TrafficMarkers } from './map-markers';
 import { AuthenticatedTile, Basemap, createBasemap, tileTemplate } from './map-tiles';
@@ -69,6 +70,10 @@ export class TrafficMap {
   private markers?: TrafficMarkers;
   private trailLayer?: LayerGroup;
   private trails: CamTrail[] = [];
+  private laneLayer?: LaneOverlay;
+  private layout?: IntersectionLayout;
+  private movementStyle?: MovementStyle;
+  private selectedLane?: number;
   private rasterPane?: HTMLElement;
   private raster?: GridLayer;
   private basemap?: Basemap;
@@ -92,10 +97,10 @@ export class TrafficMap {
   private fitPending = false;
 
   constructor(private readonly viewportChanged: () => void, private readonly chosen: (points: Observation[]) => void,
-    private readonly fetchTile: AuthenticatedTile, private readonly onFit?: () => void, private readonly onFullscreen?: () => void) {
+    private readonly fetchTile: AuthenticatedTile, private readonly onFit?: () => void, private readonly onFullscreen?: () => void, private readonly layoutOnly = false) {
     this.stage.tabIndex = 0;
     this.stage.setAttribute('role', 'region');
-    this.stage.setAttribute('aria-label', t('mapLabel'));
+    this.stage.setAttribute('aria-label', layoutOnly ? 'Intersection lane map' : t('mapLabel'));
     const controls = element('div', { className: 'map-controls' }, this.zoomIn, this.zoomOut, this.locateButton,
       control(t('fit'), '↔', () => {
         if (this.onFit) {
@@ -107,6 +112,7 @@ export class TrafficMap {
         }
       }), this.expandButton, control(t('resetMapView'), '↺', () => this.resetView()));
     this.expandButton.hidden = !this.onFullscreen;
+    if (layoutOnly) controls.replaceChildren(this.zoomIn, this.zoomOut, control('Fit lanes', '↔', () => this.fitLanes()));
     this.expandButton.setAttribute('aria-pressed', 'false');
     this.mapMessage.setAttribute('role', 'status');
     this.mapMessage.hidden = true;
@@ -139,6 +145,7 @@ export class TrafficMap {
     this.rasterPane.style.zIndex = '200';
     this.rasterPane.setAttribute('aria-hidden', 'true');
     this.trailLayer = layerGroup().addTo(map);
+    this.laneLayer = new LaneOverlay(map, this.layoutOnly ? 0 : 17);
     this.markers = new TrafficMarkers(map, points => this.refine(points), points => this.chosen(points));
     map.setView([clamp(this.view.latitude, -MAX_LAT, MAX_LAT), this.view.longitude], this.view.zoom);
     map.on('movestart', () => {
@@ -151,9 +158,10 @@ export class TrafficMap {
     this.replaceBasemap();
     this.drawMarkers();
     this.drawTrails();
+    this.laneLayer?.update(this.layout, this.movementStyle, this.selectedLane);
     this.syncZoom();
     this.viewportChanged();
-    if (this.checkedLocationPermission || !window.isSecureContext || !navigator.permissions || !navigator.geolocation) return;
+    if (this.layoutOnly || this.checkedLocationPermission || !window.isSecureContext || !navigator.permissions || !navigator.geolocation) return;
     this.checkedLocationPermission = true;
     this.locateWhenGranted(!this.hasInitialView);
   }
@@ -177,6 +185,7 @@ export class TrafficMap {
     this.mapView?.off('moveend movestart');
     this.mapView?.remove();
     this.mapView = undefined;
+    this.laneLayer = undefined;
     this.rasterPane = undefined;
   }
 
@@ -205,6 +214,26 @@ export class TrafficMap {
     this.drawMarkers();
     this.drawTrails();
     this.drawMessages();
+  }
+
+  setLanes(layout?: IntersectionLayout, style?: MovementStyle, selectedLane?: number): void {
+    this.layout = layout;
+    this.movementStyle = style;
+    this.selectedLane = selectedLane;
+    this.laneLayer?.update(layout, style, selectedLane);
+  }
+
+  get zoom(): number { return this.mapView?.getZoom() ?? this.view.zoom; }
+
+  fitLanes(): void {
+    const map = this.mapView;
+    if (!map || !this.layout) return;
+    const paths = this.layout.lanes.flatMap(lane => unwrapPath(lane.path, this.layout?.reference_point?.[1] ?? map.getCenter().lng));
+    if (!paths.length) return;
+    const west = Math.min(...paths.map(point => point[1]));
+    const east = Math.max(...paths.map(point => point[1]));
+    this.fit([wrapLongitude(west), Math.min(...paths.map(point => point[0])),
+      wrapLongitude(east), Math.max(...paths.map(point => point[0]))], MAX_ZOOM, this.layoutOnly ? 0 : 17);
   }
 
   clearTrails(): void {
@@ -378,6 +407,7 @@ export class TrafficMap {
     }
     this.drawMarkers();
     this.drawTrails();
+    this.laneLayer?.update(this.layout, this.movementStyle, this.selectedLane);
     this.syncZoom();
     this.viewportChanged();
   }

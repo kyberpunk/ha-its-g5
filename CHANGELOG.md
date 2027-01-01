@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show MAPEM lane and connection summaries, geographic centerlines, and a schematic connection view in Intersection Explorer.
+- Replay archived or live SPATEM phases by signal group, using the matching earlier MAPEM layout when the archive can verify it.
+- Show a paired junction and traffic light at co-located MAPEM and SPATEM reports. Improve native Home Assistant Map icon labels for roadside units, intersections, hazards and mobile stations.
+- Index MAPEM summaries in existing archives in the background while preserving packet IDs, reception times and original bytes.
+
 - Show readable DENM event and CAM motion summaries in message rows, map reports and the packet inspector.
 - Add optional CAM trails for Latest positions and Cluster observations, covering up to 30 seconds of sampled positions per visible sender.
 - Refresh older CAM metadata in the background while preserving archived captures and packet IDs.

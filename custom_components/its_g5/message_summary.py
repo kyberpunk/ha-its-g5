@@ -1,10 +1,13 @@
-"""Small CAM and DENM projections shared by archive pages and packet inspection."""
+"""Small message projections shared by archive pages and packet inspection."""
 
 from .native_locations import denm_times, denm_valid_until
 
 
 def message_summary(row, references):
     """Project decoded metadata without opening the original frame."""
+    if row["message_type"] == "MAPEM":
+        summaries = [dict(ref) for ref in references if ref["kind"] == "intersection" and "lane_count" in ref]
+        return {"mapem": summaries} if summaries else {}
     refs = {ref["kind"]: ref for ref in references}
     if row["message_type"] == "CAM":
         heading = refs.get("cam_heading", {}).get("degrees")

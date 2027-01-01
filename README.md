@@ -88,9 +88,9 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 
 ## Screenshots
 
-**Native Home Assistant Map**
+**Native Home Assistant Map in dark mode**
 
-![Home Assistant Map with selected synthetic roadside unit, intersection and roadworks locations](docs/screenshots/native-map.png)
+![Dark Home Assistant Map card showing synthetic Prague traffic with radio tower, junction and roadworks icons](docs/screenshots/native-map.png)
 
 **Explorer on a phone**
 
@@ -104,20 +104,28 @@ The native map and mobile examples use synthetic traffic in Prague. [Map data ©
 The sidebar opens on **Map**. Set the period in the top toolbar and open **Filters** to narrow results by receiver, station, message type and other packet fields. **Latest positions** shows the newest attributable position for each object within the selected period. **Cluster observations** groups actual matching receptions by proximity, including repeats. Zoom in or filter if the map reaches its 500-position response limit. Use **Fit points** to frame the matching locations across the full selected area and time.
 
 - A dot or arrow marks a station position. The arrow shows the reported heading when available. Live mobile reports fade after 30 seconds and leave the latest map after five minutes by default. Historical periods and observation queries keep their selected time ranges.
-- An antenna marks a reported roadside unit, a signal symbol marks an intersection reference point, and a triangle marks a reported DENM event. A hollow diamond marks a position inferred from earlier MAPEM geometry.
-- Select a marker for its receiver, last-seen time, coordinates and verification status. Select a cluster to zoom in or choose from its reports. **Related messages** opens matching station, intersection or DENM action history.
+- A radio mast marks a roadside unit and a warning triangle marks a DENM event. A junction marks MAPEM layout data and a traffic light marks SPATEM signal timing. A dashed marker outline indicates a position derived from earlier MAPEM.
+- At a shared position, a junction and traffic light appear together. Select the pair to open either report. A count badge shows additional co-located reports. Select a numbered cluster covering different positions to zoom in. **Related messages** opens matching station, intersection or DENM action history.
 
-For example, select **SPATEM** in **Filters**, then **Fit points**. Choose a hollow intersection marker, inspect the signal timing packet, and open **Source MAPEM** to see the retained geometry used for that position. Use **Messages** to browse the same time range without the map, **Stations** for observed identifiers, and **Settings** for receiver names, storage and notification rules.
+For example, filter for **SPATEM**, choose **Fit points**, then select a traffic light. **Source MAPEM** opens the packet used to place the marker. Use **Messages** to browse the same period without the map, **Stations** for station identifiers, and **Settings** for receiver names, storage and notification rules.
 
 CAM (Cooperative Awareness Message) reports show the station type, reported speed and compass heading when available. DENM (Decentralized Environmental Notification Message) reports show the reported road event, such as **Major roadworks**, or a cancellation or negation. These summaries appear in **Messages**, the packet drawer and selected map reports. Grouped rows show the latest report. **Inspect packet** has additional fields such as CAM drive direction and the DENM event ID, timestamps and validity window. Reports describe what a sender transmitted at the time and may be incomplete or out of date.
 
 To see short CAM trajectories, open **Map → Filters**, check **CAM trails**, then choose **Apply filters**. This optional layer starts off on each new panel session and works in both map modes. It links up to 30 seconds of reported positions before the newest visible CAM from each receiver and station ID. Explorer draws up to 20 trails using at most 300 samples per sender. Gaps over five seconds, missing positions, type changes and implausible jumps break a trail. Station IDs can change or be reused, so treat these lines as short sequences of observations.
 
-SPATEM rows in **Messages**, the packet drawer, and the packet inspector show compact counts of reported signal phases. On the map, select an intersection and look for the **SPATEM** report. The phase summary appears under the reception details. Expand it to see the group IDs and phases reported in that packet. Explorer places SPATEM on the map when it can match the packet to earlier MAPEM geometry.
+### Explore intersections and signal phases
 
-Select **Signal timeline** on a SPATEM map report to view the selected intersection's history, or use the same button on a grouped SPATEM row to see every intersection reported by that sender and receiver. Browse one minute at a time and select a point on the chart or use the **Read phases** slider to see the reported phase in each row. The chart uses MQTT reception times and leaves gaps once a phase has gone two seconds without a report.
+MAPEM describes an intersection’s lanes and their connections. **Messages**, the packet drawer and map reports show layout counts. **Inspect packet → Intersection layout** lists each lane, its reported destinations and any signal groups. When a report contains several intersections, use the entry selector. Select a single MAPEM map marker or use **Show layout** in the shared report sheet. The main map draws that layout at zoom 17 and above. Use **Zoom to lanes** to center it.
+
+Open **Explore intersection** from either report. Select a lane, movement or signal group to find its links. **Lane layout** uses the geographic centerlines transmitted in MAPEM. Curved links illustrate the reported connections. **Connection diagram** shows the same relationships schematically and works when lane coordinates are missing or unsupported. CAM trails stay on the main map.
+
+An archived report opens at its MQTT reception time. Scrub or play the signal window, select a playback speed, or move to the earlier or later minute. **Go live** follows incoming reports. **Original report** returns to the archived starting point. Explorer colors movements only when it can match the signal report to an earlier layout for the same receiver, intersection and revision. Phases expire after two seconds, or sooner if the reported state or layout changes. When the source is missing or ambiguous, the signal reports remain available and the movements stay neutral.
+
+SPATEM rows show compact phase counts. Expand the summary for the group IDs and reported states. **Signal timeline** remains available from SPATEM map reports and grouped rows. From the timeline you can open the intersection with its current cursor and a selected group.
 
 ![SPATEM signal timeline showing one minute of reported phases for 15 signal groups at intersection 442](docs/screenshots/spatem-timeline.png)
+
+### Browse packets and configure the map
 
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
@@ -141,12 +149,13 @@ The access setting applies to Explorer. Use the separate location-sharing settin
 
 1. As an administrator, open **ITS-G5 Explorer → Settings → Home Assistant Map**.
 2. Select **Share locations with Home Assistant**, choose the types to share, and save. Sharing defaults to off for new and existing setups. Roadside units, intersections and currently reported hazards are preselected. Mobile stations are off initially and require a separate confirmation.
-3. Open the Home Assistant **Map** dashboard. With **Show all** enabled, eligible entities appear when the dashboard loads. For a dashboard dedicated to ITS-G5, configure a Map card to use this source. [Home Assistant Map card](https://www.home-assistant.io/dashboards/map/)
+3. Open the Home Assistant **Map** dashboard. With **Show all** enabled, eligible entities appear when the dashboard loads. On Home Assistant 2026.12.4, the stock dashboard and plain source card may show names or clusters. A Map card with icon labels shows the radio tower, branching junction, hazard and vehicle glyphs when the markers are visible individually. [Home Assistant Map card](https://www.home-assistant.io/dashboards/map/)
 
 ```yaml
 type: map
 geo_location_sources:
-  - its_g5
+  - source: its_g5
+    label_mode: icon
 ```
 
 By default, the integration shares up to 100 current markers. Infrastructure expires 30 days after its last eligible reception or when the supporting archive records are gone. Mobile markers expire after five minutes by default. An active reported hazard expires according to the DENM validity period and is removed when a newer cancellation or negation supersedes it. Shared positions are unverified and intended for visual context.
@@ -157,7 +166,7 @@ Native markers open Home Assistant entity details. Use Explorer for the original
 
 The archive lives at `config/its_g5/archive.sqlite3`, outside the integration directory and Home Assistant Recorder. The setup form defaults to 30 days and offers indefinite retention. It also defaults to a 256 MiB reserve. A warning appears before the reserve is reached. The integration stops accepting packets when free disk space drops below the reserve and resumes when the archive is writable again. Existing history remains readable if the underlying volume allows it. Queue overload, paused recording, oversized payloads and write failures have separate counters. The receiver packet count is the lifetime committed total for that archive, including expired and deleted packets. Runtime diagnostics counters reset at reload or restart.
 
-After an upgrade, Explorer fills in speed and drive direction for older supported CAMs in background batches. The refresh preserves original receive timestamps, packet IDs and bytes.
+After an upgrade, Explorer fills in MAPEM lane summaries and older CAM motion fields in background batches. Inspect an archived MAPEM directly while the list summaries catch up. The refresh preserves original reception timestamps, packet IDs and bytes.
 
 Keep the persistent config volume when replacing or upgrading the container. Stop Home Assistant cleanly before copying the archive directory as a backup. Preserve any SQLite sidecar files present in that stopped directory. Restore into the same config path with Home Assistant stopped, preserve file access for its container user, then restart. For deliberate removal, remove the config entry, stop Home Assistant, back up as needed, and delete `config/its_g5/` explicitly.
 

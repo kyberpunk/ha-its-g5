@@ -20,6 +20,7 @@ export type Filters = {
 export interface MessageMetadata {
   message_type?: string | null;
   station_type?: number | string | null;
+  mapem?: IntersectionSummary[];
   cam?: {
     speed_cms?: number | null;
     heading_deg?: number | null;
@@ -53,6 +54,7 @@ export interface Packet extends MessageMetadata {
   summary?: string;
   byte_length?: number;
   tree?: FieldNode[];
+  intersection_layouts?: IntersectionLayout[];
   locations?: Location[];
   capture_time?: number;
   capture_time_source?: string;
@@ -64,6 +66,7 @@ export interface Packet extends MessageMetadata {
 }
 
 export interface SignalIntersection {
+  index?: number;
   intersection_id: number;
   region: number | null;
   groups: { group: number; phase: string }[];
@@ -87,6 +90,8 @@ export interface Location {
   intersection_id?: number;
   derived?: boolean;
   source_packet_id?: Id;
+  source_index?: number | null;
+  index?: number;
 }
 
 export interface Observation extends Location, MessageMetadata {
@@ -199,4 +204,86 @@ export interface Hass {
   connection?: {
     subscribeMessage(callback: (event: { kind?: string }) => void, request: Record<string, unknown>): Promise<() => Promise<void> | void>;
   };
+}
+
+export type LanePoint = [number, number];
+
+export interface IntersectionSummary {
+  index: number;
+  region: number | null;
+  intersection_id: number;
+  revision: number;
+  name?: string | null;
+  lane_count: number;
+  connection_count: number;
+  resolved_connection_count: number;
+  signal_group_count: number;
+  lane_types: Record<string, number>;
+  layout_key: string;
+}
+
+export interface LaneConnection {
+  from_lane: number;
+  to_lane: number;
+  maneuvers: string[];
+  signal_group: number | null;
+  connection_id: number | null;
+  restriction_class: number | null;
+  remote_intersection: { intersection_id: number; region: number | null } | null;
+  target_status: 'local' | 'remote' | 'ambiguous' | 'unresolved';
+}
+
+export interface Lane {
+  lane_id: number;
+  name?: string | null;
+  type: string;
+  directions: string[];
+  ingress_approach: number | null;
+  egress_approach: number | null;
+  maneuvers: string[];
+  path: LanePoint[];
+  path_status: 'available' | 'unavailable';
+  path_reason: string | null;
+  connections: LaneConnection[];
+}
+
+export interface IntersectionLayout extends IntersectionSummary {
+  reference_point: LanePoint | null;
+  message_revision: number;
+  lane_width_cm: number | null;
+  speed_limits: { type: string; speed_cms: number }[];
+  lanes: Lane[];
+}
+
+export interface LayoutReport {
+  packet_id: Id;
+  received_us: number;
+  receiver: string;
+  station_id: number | null;
+  layout: IntersectionLayout;
+}
+
+export interface LayoutSource {
+  packet_id: Id;
+  index: number;
+  layout_key: string;
+  station_id: number | null;
+}
+
+export interface SignalReport {
+  packet_id: Id;
+  received_us: number;
+  revision: number;
+  station_id: number;
+  groups: SignalIntersection['groups'];
+  source?: LayoutSource;
+  reason?: string;
+}
+
+export interface SignalWindow extends Page<SignalReport> {
+  sender: number | null;
+  senders: number[];
+  server_time_us: number;
+  region: number | null;
+  intersection_id: number;
 }

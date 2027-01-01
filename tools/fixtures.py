@@ -66,7 +66,7 @@ def moving_cams(steps=4, senders=1):
     ]
 
 
-def _denm(detection=700000000000, reference=700000004000, position=None, *, termination=None, duration=120):
+def _denm(detection=700000000000, reference=700000004000, position=None, *, termination=None, duration=120, cause=3):
     management = {
         "actionID": {"originatingStationID": STATION + 1, "sequenceNumber": 77},
         "detectionTime": detection, "referenceTime": reference,
@@ -80,7 +80,7 @@ def _denm(detection=700000000000, reference=700000004000, position=None, *, term
         "header": _header(1, STATION + 1),
         "denm": {
             "management": management,
-            "situation": {"informationQuality": 4, "eventType": {"causeCode": 3, "subCauseCode": 1}},
+            "situation": {"informationQuality": 4, "eventType": {"causeCode": cause, "subCauseCode": 1}},
         },
     })
 
@@ -100,12 +100,13 @@ def _lane(number, inbound, north):
     return lane
 
 
-def _mapem(multiple=False):
+def _mapem(multiple=False, *, revision=4, group=1):
     intersections = [{
-        "name": "Synthetic Junction", "id": INTERSECTION, "revision": 4,
+        "name": "Synthetic Junction", "id": INTERSECTION, "revision": revision,
         "refPoint": {"lat": LATITUDE, "long": LONGITUDE},
         "laneSet": [_lane(1, True, 400), _lane(2, False, -400)],
     }]
+    intersections[0]["laneSet"][0]["connectsTo"][0]["signalGroup"] = group
     if multiple:
         intersections.append({
             "name": "Synthetic Junction East", "id": {**INTERSECTION, "id": 2502}, "revision": 4,
@@ -121,18 +122,29 @@ def _mapem(multiple=False):
     })
 
 
-def _spatem():
+def _spatem(*, revision=4, group=1, phase="protected-Movement-Allowed", station=12310):
     return ITS_IS.SPATEM_PDU_Descriptions.SPATEM.to_uper({
-        "header": _header(4, 12310),
+        "header": _header(4, station),
         "spat": {"intersections": [{
-            "id": INTERSECTION, "revision": 4, "status": (0, 16),
-            "states": [{"signalGroup": 1, "state-time-speed": [{
-                "eventState": "protected-Movement-Allowed",
+            "id": INTERSECTION, "revision": revision, "status": (0, 16),
+            "states": [{"signalGroup": group, "state-time-speed": [{
+                "eventState": phase,
                 "timing": {"startTime": 100, "minEndTime": 200, "maxEndTime": 250,
                            "likelyTime": 225, "confidence": 5},
             }]}],
         }]},
     })
+
+
+def replay_frames():
+    """Deterministic MAPEM revision and SPATEM phase sequence, separate from default counts."""
+    return [
+        frame(2003, _mapem(multiple=True)),
+        frame(2004, _spatem(phase="stop-And-Remain")),
+        frame(2004, _spatem()),
+        frame(2003, _mapem(revision=5, group=2)),
+        frame(2004, _spatem(revision=5, group=2, phase="permissive-Movement-Allowed")),
+    ]
 
 
 def _srem():
@@ -244,6 +256,10 @@ def native_fixtures(now_us=None):
         (north, "hazard", frame(2002, _denm(detection, detection, hazard, duration=None))),
         (south, "hazard-update", frame(2002, _denm(
             detection, its_now - 10_000, _position(LATITUDE - 65_000, LONGITUDE + 87_000), duration=None,
+        ))),
+        (south, "hazard-cause", frame(2002, _denm(
+            detection, its_now - 9_000, _position(LATITUDE - 65_000, LONGITUDE + 87_000),
+            duration=None, cause=2,
         ))),
         (south, "hazard-end", frame(2002, _denm(detection, its_now - 5_000, unavailable, termination="isCancellation"))),
         (north, "mobile", frame(2001, _cam(position=_position(LATITUDE + 20_000, LONGITUDE - 21_000)))),

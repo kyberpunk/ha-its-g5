@@ -36,6 +36,7 @@ _FILTER = {
     probatio.Optional("denm_sequence"): probatio.All(int, probatio.Range(min=0, max=65535)),
 }
 _ID = probatio.All(probatio.Any(int, probatio.Match(r"^[0-9]{1,19}$")), probatio.Coerce(int), probatio.Range(min=1, max=MAX_PACKET_ID))
+_INDEX = probatio.All(int, probatio.Range(min=0, max=255))
 _TIME = probatio.All(int, probatio.Range(min=0, max=MAX_TIMESTAMP_US))
 _PAGE = {
     probatio.Optional("filters", default={}): _FILTER,
@@ -146,19 +147,46 @@ async def _map(runtime, connection, msg):
 async def _inspected_row(runtime, row):
     result = await runtime.decode_row(row)
     if row["message_type"] != "SPATEM":
-        return _public_row(row, result)
+        packet = _public_row(row, result)
+        if layouts := result.get("intersection_layouts"):
+            packet["intersection_layouts"] = layouts
+        return packet
     observations = await runtime.db("map_points", {"ids": [row["id"]]}, PAGE_LIMIT, "observations")
     derived = [point for point in observations["items"] if point["derived"]]
     packet = _public_row(row, {**result, "locations": [*result.get("locations", []), *derived]})
     packet["signal_intersections"] = [
-        {"intersection_id": report["intersection_id"], "region": report.get("region"), "groups": report["signal_states"]}
-        for report in packet["references"] if report["kind"] == "intersection" and report.get("signal_states")
+        {"intersection_id": report["intersection_id"], "region": report.get("region"),
+         "index": index, "groups": report["signal_states"]}
+        for index, report in enumerate(packet["references"]) if report["kind"] == "intersection" and report.get("signal_states")
     ]
     return packet
 
 
 async def _get_detail(runtime, connection, msg):
     return await _inspected_row(runtime, await _detail(runtime, msg["packet_id"]))
+
+
+async def _intersection_layout(runtime, connection, msg):
+    row = await _detail(runtime, msg["packet_id"])
+    if row["message_type"] != "MAPEM" or row["state"] == "pending":
+        raise ValueError("This packet has no decoded intersection layout.")
+    result = await runtime.decode_row(row)
+    layouts = result.get("intersection_layouts", [])
+    index = msg["index"]
+    if index >= len(layouts):
+        raise ValueError("This intersection entry is unavailable.")
+    record = {"packet_id": row["id"], "received_us": row["received_us"], "receiver": row["receiver"],
+              "station_id": row["station_id"]}
+    if msg.get("if_layout_key") == layouts[index]["layout_key"]:
+        return {**record, "unchanged": True}
+    return {**record, "layout": layouts[index]}
+
+
+async def _intersection_signals(runtime, connection, msg):
+    return await runtime.db(
+        "intersection_signals", msg["packet_id"], msg["index"], msg["start_us"], msg["end_us"],
+        msg.get("sender"), msg["limit"], msg.get("cursor"), msg.get("since_us"),
+    )
 
 
 async def _status(runtime, connection, msg):
@@ -350,6 +378,18 @@ def register(hass):
             )),
         }, _map),
         "detail": ({probatio.Required("packet_id"): _ID}, _get_detail),
+        "intersection": ({
+            probatio.Required("packet_id"): _ID, probatio.Required("index"): _INDEX,
+            probatio.Optional("if_layout_key"): probatio.All(str, probatio.Match(r"^[0-9a-f]{64}$")),
+        }, _intersection_layout),
+        "intersection_signals": ({
+            probatio.Required("packet_id"): _ID, probatio.Required("index"): _INDEX,
+            probatio.Required("start_us"): _TIME, probatio.Required("end_us"): _TIME,
+            probatio.Optional("sender"): probatio.All(int, probatio.Range(min=0, max=0xFFFFFFFF)),
+            probatio.Optional("limit", default=500): probatio.All(int, probatio.Range(min=1, max=500)),
+            probatio.Optional("cursor"): probatio.ExactSequence((_TIME, _ID)),
+            probatio.Optional("since_us"): _TIME,
+        }, _intersection_signals),
         "status": ({}, _status),
         "download": ({
             probatio.Required("packet_ids"): probatio.All([_ID], probatio.Length(min=1, max=MAX_SELECTION)),
