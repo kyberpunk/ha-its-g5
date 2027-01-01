@@ -161,6 +161,31 @@ try {
   await navigation.getByRole("button", { name: "Settings", exact: true }).click();
   await panel.getByText("Home Assistant Map", { exact: true }).waitFor();
 
+  const [ivi, iviCancellation] = session.restart_ivim;
+  await navigation.getByRole("button", { name: "Map", exact: true }).click();
+  await filters.click();
+  await filter.getByLabel("Search", { exact: true }).fill("");
+  await filter.getByRole("combobox", { name: "Receiver", exact: true }).selectOption(ivi.receiver);
+  await filter.getByRole("combobox", { name: "Message type", exact: true }).selectOption("IVIM");
+  await filter.getByRole("button", { name: "Apply filters", exact: true }).click();
+  await panel.locator(".packet-drawer").getByText("Latest report · Cancellation · IVI 42", { exact: true }).waitFor();
+  await panel.getByLabel("Map mode").selectOption("observations");
+  await panel.getByRole("button", { name: "Fit points", exact: true }).click();
+  await panel.getByRole("button", { name: /IVIM reference point · Speed limit 80 km\/h · Lane 2/ }).click();
+  await panel.locator(".pick").getByRole("button", { name: "Inspect packet" }).click();
+  await inspector.getByRole("heading", { name: "Road signs and information" }).waitFor();
+  await inspector.getByText("Práce na silnici", { exact: true }).waitFor();
+  const iviDownload = page.waitForEvent("download");
+  await inspector.getByRole("button", { name: "Original bytes", exact: true }).click();
+  assert.equal((await readFile(await (await iviDownload).path())).toString("hex"), ivi.raw_hex);
+  await inspector.getByRole("button", { name: "Close packet inspector" }).click();
+  await navigation.getByRole("button", { name: "Messages", exact: true }).click();
+  await panel.getByRole("button", { name: "Individual", exact: true }).click();
+  await panel.getByRole("button", { name: `Inspect packet ${iviCancellation.id}`, exact: true }).click();
+  await inspector.getByText("Cancellation · IVI 42", { exact: true }).waitFor();
+  assert.equal(await inspector.getByRole("heading", { name: "Coordinates" }).count(), 0);
+  await inspector.getByRole("button", { name: "Close packet inspector" }).click();
+
   const shared = (await ws(page, { type: "get_states" }))
     .filter(entity => entity.attributes.source === "its_g5").map(entity => entity.entity_id);
   assert.equal(shared.length, 4);
@@ -240,7 +265,7 @@ try {
   const download = await downloadPromise;
   assert.equal((await readFile(await download.path())).toString("hex"), session.restart_sample.raw_hex);
   assert.deepEqual(pageErrors, [], socketErrors.join(", "));
-  console.log("Intersection Explorer, the stock and icon-mode Home Assistant maps, and the mobile byte download passed.");
+  console.log("Intersection Explorer, refreshed IVIM captures, native maps, and mobile byte downloads passed.");
   console.log(JSON.stringify({ mapReadyAfterLoginMs: mapReadyMs, mobilePacketReadyMs: packetReadyMs }));
 } catch (error) {
   if (ownerPage) await ownerPage.screenshot({ path: out("browser-failure.png") }).catch(() => undefined);

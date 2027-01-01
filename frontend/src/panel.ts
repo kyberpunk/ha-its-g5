@@ -7,6 +7,7 @@ import { IntersectionExplorer } from './intersection-explorer';
 import { junctionCounts, junctionName } from './intersection-layout';
 import { TrafficMap } from './map';
 import { compactSummary, messageLabel } from './message-summary';
+import { iviStatus } from './ivi-report';
 import { packetBadge } from './packet-badge';
 import { settingsView, updateNativeSummary } from './settings-view';
 import { signalGroups, signalIntersectionName } from './signal-groups';
@@ -411,7 +412,7 @@ class ItsG5Panel extends HTMLElement {
     this.trailLegend.hidden = true;
     const keys = [
       ['heading', t('legendMobile')], ['roadside', t('legendRsu')], ['mapem', 'MAPEM layout'],
-      ['spatem', 'SPATEM signals'], ['event', t('event')],
+      ['spatem', 'SPATEM signals'], ['event', t('event')], ['ivim', t('iviReference')],
     ] as const;
     this.legend.append(...keys.map(([kind, label]) => {
       const glyph = element('span', { className: 'report-glyph' });
@@ -910,6 +911,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private markerHeading(point: Observation): string {
+    if (point.role === 'ivi_reference') return t('iviReference');
     if (point.mapem?.[0]) return junctionName(point.mapem[0]);
     if (point.role === 'event') {
       return point.denm_origin != null && point.denm_sequence != null
@@ -970,8 +972,10 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private markerSummary(point: Observation, showHeading: boolean): HTMLElement {
-    const provenance = point.derived ? t('derived') : t('reportedPosition');
-    const subtitle = [point.message_type, this.receiver(point.receiver), duration(point.received_us, this.hassState?.language)].filter(Boolean).join(' · ');
+    const provenance = point.role === 'ivi_reference' ? t('iviReferenceNote') : point.derived ? t('derived') : t('reportedPosition');
+    const status = point.ivim && !['cancellation', 'negation'].includes(point.ivim.status) ? iviStatus(point.ivim) : null;
+    const subtitle = [point.message_type, status, this.receiver(point.receiver),
+      duration(point.received_us, this.hassState?.language)].filter(Boolean).join(' · ');
     const coordinates = `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
     const summary = compactSummary(point, this.hassState?.language);
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;

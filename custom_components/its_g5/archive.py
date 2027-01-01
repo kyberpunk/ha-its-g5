@@ -39,10 +39,17 @@ _V7_DECODE_REFRESH = f"""
     )
 """
 
-_NEEDS_DECODE_REFRESH = f"""
+_V8_DECODE_REFRESH = f"""
     ({_V7_DECODE_REFRESH}) OR (
         version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4')
         AND state = 'unsupported' AND error = 'unsupported_transport'
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V8_DECODE_REFRESH}) OR (
+        version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5')
+        AND state = 'unsupported' AND error = 'unsupported_btp_port'
     )
 """
 
@@ -187,6 +194,10 @@ _MIGRATIONS = (
     """,
     f"""
     DROP INDEX packets_decode_refresh;
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V8_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
@@ -244,12 +255,44 @@ def _unpack_signals(rows):
     return rows
 
 
+# Use a common clock across each series. Mixing reported time and receipt time
+# in a pairwise comparison would allow cycles when a report omits its timestamp.
+_MAP_IVIM_LATEST = """
+    ivi_reports AS (
+        SELECT p.id, p.received_us,
+            CASE WHEN r.fields ->> '$.timestamp_us' IS NOT NULL THEN r.fields ->> '$.timestamp' END AS reported,
+            (r.fields ->> '$.status') IN ('cancellation', 'negation') AS terminated,
+            json_array(p.receiver, r.fields ->> '$.country', r.fields ->> '$.provider',
+                r.fields ->> '$.ivi_id') AS ivi_key
+        FROM filtered p JOIN packet_references r ON r.packet_id = p.id AND r.kind = 'ivim'
+        WHERE p.message_type = 'IVIM'
+    ), ivi_times AS (
+        SELECT *, count(reported) OVER (PARTITION BY ivi_key) = count(*) OVER (PARTITION BY ivi_key)
+            AS comparable
+        FROM ivi_reports
+    ), ivi_ranked AS (
+        SELECT *, row_number() OVER (
+            PARTITION BY ivi_key
+            ORDER BY CASE WHEN comparable THEN reported END DESC,
+                CASE WHEN comparable THEN terminated END DESC, received_us DESC, id DESC
+        ) AS ivi_rank
+        FROM ivi_times
+    )
+"""
+
+_MAP_IVIM_FILTER = """
+    WHERE p.message_type IS NOT 'IVIM' OR p.id IN (
+        SELECT id FROM ivi_ranked WHERE ivi_rank = 1 AND NOT terminated
+    )
+"""
+
 _MAP_OBSERVATIONS = """
     direct AS (
         SELECT l.packet_id, p.received_us, p.receiver, p.station_id, p.message_type,
             l.ordinal, l.role, l.latitude, l.longitude, l.region, l.intersection_id, l.revision,
             0 AS derived, NULL AS source_packet_id, NULL AS source_index, p.station_type, p.security
         FROM filtered p JOIN locations l ON l.packet_id = p.id
+        {ivi_filter}
     ), map_origins AS (
         SELECT DISTINCT m.receiver, m.station_id, l.region, l.intersection_id
         FROM packets m JOIN locations l ON l.packet_id = m.id
@@ -738,7 +781,9 @@ class Archive:
             WITH filtered AS (
                 SELECT p.id, p.received_us, p.receiver, p.station_id, p.message_type, p.station_type, p.security
                 FROM packets p WHERE {where}
-            ), {_MAP_OBSERVATIONS} {_MAP_LATEST if latest else ''}
+            ), {_MAP_IVIM_LATEST + ',' if latest else ''}
+            {_MAP_OBSERVATIONS.format(ivi_filter=_MAP_IVIM_FILTER if latest else '')}
+            {_MAP_LATEST if latest else ''}
             , eligible AS (SELECT * FROM {'ranked' if latest else 'identified'} WHERE {condition})
         """
         if extent_only:
@@ -768,7 +813,10 @@ class Archive:
                 SELECT * FROM visible ORDER BY received_us DESC, packet_id DESC, ordinal LIMIT ?
             ), counts AS (
                 SELECT (SELECT count(*) FROM visible) AS total, EXISTS (SELECT 1 FROM eligible) AS has_locations,
-                    EXISTS (SELECT 1 FROM observations) AS has_positions
+                    (EXISTS (SELECT 1 FROM observations) OR EXISTS (
+                        SELECT 1 FROM filtered f JOIN locations l ON l.packet_id = f.id
+                        WHERE f.message_type = 'IVIM' AND l.role = 'ivi_reference'
+                    )) AS has_positions
             )
             SELECT total, has_locations, has_positions, packet_id, received_us, receiver, station_id, station_type, message_type,
                 security, role, latitude, longitude, region, intersection_id, revision, derived, source_packet_id, source_index, ordinal,
@@ -788,7 +836,7 @@ class Archive:
         for row in rows:
             row["heading"] = row.get("cam", {}).get("heading_deg")
             ordinal = row.pop("ordinal")
-            if row["message_type"] == "SPATEM" and row["derived"]:
+            if row["role"] == "ivi_reference" or (row["message_type"] == "SPATEM" and row["derived"]):
                 row["index"] = ordinal
         result = {"items": _unpack_signals(rows), "truncated": total > limit, "total": total,
                   "has_locations": has_locations, "has_positions": has_positions}
@@ -859,14 +907,14 @@ class Archive:
         return trails, truncated
 
     def _summaries(self, rows, id_key):
-        ids = {row[id_key] for row in rows if row["message_type"] in ("CAM", "DENM", "MAPEM")}
+        ids = {row[id_key] for row in rows if row["message_type"] in ("CAM", "DENM", "MAPEM", "IVIM")}
         if not ids:
             return
         references = defaultdict(list)
         for packet_id, fields in self._db.execute(f"""
             SELECT packet_id, fields FROM packet_references
             WHERE packet_id IN ({', '.join('?' for _ in ids)})
-            AND (kind IN ('cam_heading', 'cam_motion', 'denm_action')
+            AND (kind IN ('cam_heading', 'cam_motion', 'denm_action', 'ivim')
                  OR (kind = 'intersection' AND fields -> '$.lane_count' IS NOT NULL))
             ORDER BY packet_id, ordinal
             """, tuple(ids)):

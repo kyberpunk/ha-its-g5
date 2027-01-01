@@ -14,6 +14,7 @@ const SYMBOLS = {
   mapem: 'M8 21V13C8 10 5 7 3 6M12 21V3M16 21V13C16 10 19 7 21 6',
   spatem: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 7h.01M12 12h.01M12 17h.01',
   event: 'M12 4 3 20h18L12 4Zm0 6v4m0 2.5v.5',
+  ivim: 'M12 15v7m-3 0h6M12 2l7 7-7 7-7-7 7-7Zm0 5v2m0 2h.01',
 };
 
 type Kind = keyof typeof SYMBOLS;
@@ -31,6 +32,7 @@ type Group = { points: Observation[]; x: number; y: number };
 function markerKind(point: Observation): Kind {
   if (point.message_type === 'SPATEM') return 'spatem';
   if (point.message_type === 'MAPEM') return 'mapem';
+  if (point.role === 'ivi_reference') return 'ivim';
   if (point.role === 'event') return 'event';
   if (point.role === 'intersection') return 'mapem';
   if (Number(point.station_type) === 15) return 'roadside';
@@ -158,12 +160,12 @@ export class TrafficMarkers {
     const first = entry.points[0];
     const kind = markerKind(first);
     const count = entry.points.length;
-    const name = kind === 'station' || kind === 'heading' ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
+    const name = kind === 'ivim' ? t('iviReference') : kind === 'station' || kind === 'heading' ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
     const countLabel = clustered ? truncated ? 'loadedObservations' : 'cluster' : truncated ? 'loadedPositions' : 'positionCount';
     const paired = pairedLabel(entry.points);
     const label = count > 1
       ? [paired, t(countLabel, { count })].filter(Boolean).join(' · ')
-      : [name, first.message_type ?? t('unknown'), messageLabel(first), first.receiver,
+      : [name, kind === 'ivim' ? null : first.message_type ?? t('unknown'), messageLabel(first), first.receiver,
         first.derived ? t('derived') : null].filter(Boolean).join(' · ');
     const color = count === 1 ? trafficColor(first) : '';
     const style = count > 1 ? `${paired ?? 'cluster'}/${count}/${truncated}`

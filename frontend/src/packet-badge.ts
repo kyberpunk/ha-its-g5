@@ -7,6 +7,7 @@ const messageColors = new Map([
   ['DENM', 'denm'],
   ['MAPEM', 'mapem'],
   ['SPATEM', 'spatem'],
+  ['IVIM', 'ivim'],
   ['SREM', 'srem'],
   ['SSEM', 'ssem'],
 ]);

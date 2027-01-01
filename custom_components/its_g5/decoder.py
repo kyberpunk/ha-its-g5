@@ -7,9 +7,10 @@ from threading import Lock
 from zlib import crc32
 
 from .decoder_fields import field, group, has_unknown, project
+from .ivim import project_ivim
 from .mapem import intersections as mapem_intersections
 
-DECODER_VERSION = "1.0.5"
+DECODER_VERSION = "1.0.6"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)
@@ -21,6 +22,7 @@ _SERVICES = {
     2002: (1, "DENM"),
     2003: (5, "MAPEM"),
     2004: (4, "SPATEM"),
+    2006: (6, "IVIM"),
     2007: (9, "SREM"),
     2008: (10, "SSEM"),
 }
@@ -174,6 +176,7 @@ def _schemas():
         "DENM": ITS_DENM_3.DENM_PDU_Descriptions.DENM,
         "MAPEM": ITS_IS.MAPEM_PDU_Descriptions.MAPEM,
         "SPATEM": ITS_IS.SPATEM_PDU_Descriptions.SPATEM,
+        "IVIM": ITS_IS.IVIM_PDU_Descriptions.IVIM,
         "SREM": ITS_IS.SREM_PDU_Descriptions.SREM,
         "SSEM": ITS_IS.SSEM_PDU_Descriptions.SSEM,
         "security": ITS_IEEE1609_2.Ieee1609Dot2.Ieee1609Dot2Data,
@@ -408,6 +411,12 @@ def _extract_metadata(kind, decoded, result, include_tree):
             "termination": management.get("termination"), "cause_code": cause.get("causeCode"),
             "subcause_code": cause.get("subCauseCode"),
         })
+    elif kind == "IVIM":
+        reference, points, detail = project_ivim(decoded["ivi"], full=include_tree, position=_position)
+        references.append(reference)
+        locations.extend(points)
+        if detail is not None:
+            result["ivim_detail"] = detail
     elif kind == "MAPEM":
         layouts = []
         for reference, layout in mapem_intersections(decoded["map"], full=include_tree):

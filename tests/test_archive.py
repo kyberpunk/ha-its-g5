@@ -597,28 +597,32 @@ class TestArchive(unittest.TestCase):
         assert all(candidate not in [row.get("source", {}).get("packet_id") for row in after] for candidate in (other, conflict, later))
 
     def test_beacon_upgrade_preserves_packet_and_makes_it_filterable(self):
-        from tools.fixtures import beacon_frame
+        from tools.fixtures import beacon_frame, frame
 
         self.archive.close()
         self.path.unlink()
         with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:7]):
             self.open_archive()
         payload = beacon_frame() + bytes(range(8))
-        packet, untouched = self.archive.insert_many((self.record(10, payload=payload), self.record(11)))
+        other_raw = frame(65535, b"\x00\xff\x00")
+        packet, unrelated = self.archive.insert_many((self.record(10, payload=payload),
+                                                       self.record(11, payload=other_raw)))
         self.archive.save_decode(packet, {"version": "1.0.4", "state": "unsupported", "error": "unsupported_transport"})
-        self.archive.save_decode(untouched, {"version": "1.0.4", "state": "unsupported", "error": "unsupported_btp_port"})
+        self.archive.save_decode(unrelated, {"version": "1.0.4", "state": "unsupported", "error": "unsupported_btp_port"})
         self.archive.close()
         self.open_archive()
-        pending, = self.archive.pending()
-        self.assertEqual(pending["id"], packet)
-        self.archive.save_decode(packet, decode(pending["payload"], include_tree=False))
+        pending = self.archive.pending()
+        self.assertEqual([row["id"] for row in pending], [packet, unrelated])
+        for row in pending:
+            self.archive.save_decode(row["id"], decode(row["payload"], include_tree=False))
         self.assertEqual(self.archive.pending(), [])
         filtered = {"message_type": "BEACON"}
         self.assertEqual([row["id"] for row in self.archive.query(filtered)["items"]], [packet])
         self.assertEqual([row["id"] for row in self.archive.groups(filtered)["items"]], [packet])
         self.assertEqual(self.archive.detail(packet)["payload"], payload)
         self.assertEqual(self.archive.detail(packet)["received_us"], 10)
-        self.assertEqual(self.archive.detail(untouched)["error"], "unsupported_btp_port")
+        self.assertEqual(self.archive.detail(unrelated)["error"], "unsupported_btp_port")
+        self.assertEqual(self.archive.detail(unrelated)["payload"], other_raw)
 
     def test_full_cam_trail_pages_entire_period_and_resumes_at_overlapping_sample(self):
         second = 1_000_000

@@ -1,6 +1,6 @@
 import { t } from './strings';
 
-export const messageTypes = ['CAM', 'DENM', 'MAPEM', 'SPATEM', 'SREM', 'SSEM'];
+export const messageTypes = ['CAM', 'DENM', 'MAPEM', 'SPATEM', 'IVIM', 'SREM', 'SSEM'];
 
 export function localTime(value?: number | null, language?: string, timeZone?: string): string {
   if (value == null || !Number.isFinite(value)) return t('noRecord');

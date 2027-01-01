@@ -147,6 +147,35 @@ def replay_frames():
     ]
 
 
+def ivim_value(*, status=0, timestamp=None, provider=15, identification=42, station=STATION):
+    """Build a synthetic C14 report or a positionless management-only termination."""
+    mandatory = {
+        "serviceProviderId": {"countryCode": (123, 10), "providerIdentifier": provider},
+        "iviIdentificationNumber": identification, "iviStatus": status,
+    }
+    if timestamp is not None:
+        mandatory["timeStamp"] = timestamp
+    ivi = {"mandatory": mandatory}
+    if status not in (2, 3):
+        ivi["optional"] = [
+            ("glc", {"referencePosition": _position(), "parts": [{"zoneId": 1}]}),
+            ("giv", [{
+                "iviType": 1, "applicableLanes": [2], "relevanceZoneIds": [1],
+                "roadSignCodes": [{"code": ("viennaConvention", {
+                    "roadSignClass": 2, "roadSignCode": 14, "vcOption": 0, "unit": 0, "value": 80,
+                })}],
+                "extraText": [{"language": (0, 10), "textContent": "Práce na silnici"}],
+            }]),
+        ]
+    return {"header": _header(6, station), "ivi": ivi}
+
+
+def ivim_frame(value=None, **options):
+    """Encode an IVIM fixture independently of the ordered smoke fixtures."""
+    facilities = ITS_IS.IVIM_PDU_Descriptions.IVIM.to_uper(ivim_value(**options) if value is None else value)
+    return frame(2006, facilities)
+
+
 def _srem():
     return ITS_IS.SREM_PDU_Descriptions.SREM.to_uper({
         "header": _header(9),

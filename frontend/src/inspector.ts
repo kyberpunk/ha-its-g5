@@ -2,6 +2,7 @@ import { Destination, FieldNode, Id, Packet } from './contracts';
 import { button, details, element, labeled, select } from './dom';
 import { errorText, textValue } from './format';
 import { layoutInspector } from './intersection-layout';
+import { iviDetail } from './ivi-report';
 import { messageDetail } from './message-summary';
 import { packetBadge } from './packet-badge';
 import { signalGroups } from './signal-groups';
@@ -49,7 +50,8 @@ function coordinates(packet: Packet, actions: Actions): HTMLElement | null {
   if (!packet.locations?.length) return null;
   return element('section', { className: 'inspector-section' }, element('h3', { text: t('coordinates') }),
     element('ul', { className: 'locations' }, ...packet.locations.map(location => {
-      const label = location.role === 'event' ? t('event') : location.role === 'intersection' ? t('infrastructure') : t('stationPosition');
+      const label = location.role === 'ivi_reference' ? t('iviReference') : location.role === 'event' ? t('event')
+        : location.role === 'intersection' ? t('infrastructure') : t('stationPosition');
       const provenance = location.derived ? ` · ${t('derived')}` : '';
       const row = element('li', { text: `${label} · ${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}${provenance}` });
       const source = location.source_packet_id;
@@ -64,7 +66,8 @@ function coordinates(packet: Packet, actions: Actions): HTMLElement | null {
         row.append(' · ', link);
       }
       return row;
-    })));
+    })), packet.locations.some(location => location.role === 'ivi_reference')
+      ? element('p', { className: 'form-note', text: t('iviReferenceNote') }) : null);
 }
 
 function sendForm(packet: Packet, actions: Actions): HTMLElement {
@@ -139,7 +142,26 @@ export function packetView(packet: Packet, actions: Actions): HTMLElement {
       tree.append(section);
     }
   } else tree.append(element('p', { text: t('noTree') }));
-  const summary = messageDetail(packet, actions.time, actions.language);
+  const reveal = (path: string) => {
+    let active: HTMLElement = tree;
+    const ancestors = path.split('.');
+    for (const [index] of ancestors.entries()) {
+      const currentPath = ancestors.slice(0, index + 1).join('.');
+      const section = active.querySelector<HTMLDetailsElement>(`[data-path="${CSS.escape(currentPath)}"]`);
+      if (!section) break;
+      section.open = true;
+      section.dispatchEvent(new Event('toggle'));
+      active = section;
+    }
+    const target = active.querySelector('summary') ?? tree.querySelector('h3');
+    target?.scrollIntoView({ block: 'nearest' });
+    if (target) {
+      if (target.tagName !== 'SUMMARY') target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+  };
+  const summary = packet.ivim_detail ? iviDetail(packet.ivim_detail, actions.time, reveal)
+    : messageDetail(packet, actions.time, actions.language);
   return element('div', { className: 'packet-detail' }, tags(packet),
     summary ?? element('p', { className: 'packet-summary', text: packet.summary ?? t('noTree') }),
     packet.intersection_layouts?.length ? layoutInspector(packet.intersection_layouts, index => actions.explore(packet, index), actions.language) : null,

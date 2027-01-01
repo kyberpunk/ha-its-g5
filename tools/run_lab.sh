@@ -23,7 +23,9 @@ wait_for_ha() {
 "${compose[@]}" up -d --force-recreate ha
 wait_for_ha
 "${compose[@]}" exec -T ha python /lab/tests/lab_smoke.py
-"${compose[@]}" restart ha
+"${compose[@]}" stop ha
+"${compose[@]}" run --no-deps --rm -T --entrypoint python ha /lab/tests/lab_smoke.py --stage-old-ivim
+"${compose[@]}" start ha
 wait_for_ha
 "${compose[@]}" exec -T ha python /lab/tests/lab_smoke.py --check-restart
 "${compose[@]}" stop broker

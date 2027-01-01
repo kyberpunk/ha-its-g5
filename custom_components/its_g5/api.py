@@ -157,6 +157,8 @@ async def _inspected_row(runtime, row):
         packet = _public_row(row, result)
         if layouts := result.get("intersection_layouts"):
             packet["intersection_layouts"] = layouts
+        if detail := result.get("ivim_detail"):
+            packet["ivim_detail"] = detail
         return packet
     observations = await runtime.db("map_points", {"ids": [row["id"]]}, PAGE_LIMIT, "observations")
     derived = [point for point in observations["items"] if point["derived"]]

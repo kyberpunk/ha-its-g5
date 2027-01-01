@@ -104,6 +104,20 @@ export const en = {
   failed: 'The request could not be completed.', loadDestinations: 'Load destinations', noRecord: '—',
   online: 'Online', offline: 'Offline', dateTime: '{start} – {end}', updateBlocked: 'Live updates are paused while results are being browsed.',
   resultError: 'Unable to load results.', offlineMap: 'Coordinate grid',
+  iviReference: 'IVIM reference point', iviHeading: 'Road signs and information',
+  iviReferenceNote: 'The sender’s reference point may be away from the affected road.',
+  iviReported: 'Reported road information', iviId: 'IVI {id}',
+  iviStatus: 'Reported status', iviNew: 'New', iviUpdate: 'Update', iviUnknown: 'Unknown status ({code})',
+  iviProvider: 'Provider', iviReportedAt: 'Reported time', iviFrom: 'Reported valid from', iviTo: 'Reported valid to',
+  iviMaximum: 'Speed limit {speed}', iviMinimum: 'Minimum speed {speed}', iviRange: 'Speed range {speed}',
+  iviEndSpeed: 'End of speed limit', iviLaneSpeeds: 'Speed limits vary by lane', iviSpeeds: 'Multiple reported speed limits',
+  iviLane: 'Lane {lane}', iviInner: 'Inner shoulder', iviOuter: 'Outer shoulder', iviOffRoad: 'Off-road',
+  iviLanePositions: 'Lane positions', iviLaneStatus: 'Lane status', iviConditions: 'Conditions apply',
+  iviTree: 'View protocol fields',
+  iviDirection: 'Direction relative to reference', iviSame: 'Same direction', iviOpposite: 'Opposite direction',
+  iviBoth: 'Both directions', iviRelevance: 'Relevance zones', iviDetection: 'Detection zones',
+  iviAwareness: 'Awareness zones', iviType: 'IVI type', iviPurpose: 'IVI purpose', iviLanguage: 'Language code {code}',
+  iviRoadSign: 'Reported road sign', iviAttributes: 'Reported speed attribute', iviUnitCode: 'Unit code {code}',
 } as const;
 
 export function t(key: keyof typeof en, replacements: Record<string, string | number> = {}): string {

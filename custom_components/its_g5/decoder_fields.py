@@ -66,6 +66,10 @@ _TYPE_DESCRIPTIONS = {
     "Psid": "Service identifier carried by the security envelope.",
     "Time64": "Microseconds from the start of 2004 on the IEEE 1609.2 time scale.",
     "Velocity": "Reported speed of an object or recommended speed of travel.",
+    "IviStatus": "Whether the provider reports new information, an update, a cancellation or a negation.",
+    "LanePosition": "Position counted from the innermost driving lane, with special values for shoulders and off-road positions.",
+    "ZoneId": "Identifier of a zone defined by the sender.",
+    "VcCode": "Vienna Convention sign class, number and option, with optional value and unit.",
 }
 _FIELD_DESCRIPTIONS = {
     "protocolVersion": "Protocol version carried in this header or envelope.",
@@ -83,6 +87,12 @@ _FIELD_DESCRIPTIONS = {
     "outBoundLane": "Lane or approach by which the requesting vehicle will leave.",
     "inboundOn": "Inbound lane or approach associated with the reported status.",
     "outboundOn": "Outbound lane or approach associated with the reported status.",
+    "serviceProviderId": "Country code and identifier of the originating IVI provider.",
+    "iviIdentificationNumber": "Identifier of this information within the originating provider.",
+    "validFrom": "Beginning of the validity period reported by the provider, on the ITS time scale.",
+    "validTo": "End of the validity period reported by the provider, on the ITS time scale.",
+    "applicableLanes": "Lane positions reported for this part of the message.",
+    "textContent": "Original text transmitted by the sender.",
 }
 # Decimal places match the physical step where it is a power of ten.
 _SCALES = {

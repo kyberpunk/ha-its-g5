@@ -238,6 +238,7 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
   --traffic-color:light-dark(#4e627d,#b3c5dc);
 }
 [data-traffic-color=denm],.legend [data-glyph=event] { --traffic-color:var(--warn); }
+[data-traffic-color=ivim],.legend [data-glyph=ivim] { --traffic-color:light-dark(#a13b30,#ffa899); }
 [data-traffic-color=srem] { --traffic-color:light-dark(#913a68,#eea7cc); }
 [data-traffic-color=ssem] { --traffic-color:light-dark(#38612e,#acd39c); }
 .legend [data-glyph],.g5-marker[data-kind=paired] [data-glyph],.report-glyph { color:var(--traffic-color,var(--quiet)); }
@@ -310,6 +311,11 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 .timeline-segment.signal-dark { background:color-mix(in srgb,var(--quiet) 35%,var(--surface)); outline:1px solid var(--quiet); outline-offset:-1px; }
 .timeline-segment.signal-unknown { background:repeating-linear-gradient(135deg,var(--quiet) 0 1px,transparent 1px 4px); }
 .packet-detail { display:grid; gap:12px; }
+.ivi-detail { overflow-wrap:anywhere; }
+.ivi-part { display:grid; gap:6px; border-block-end:1px solid var(--line); padding-block:8px; }
+.ivi-part > button { justify-self:start; }
+.ivi-part p { margin:2px 0; }
+.ivi-text { white-space:pre-wrap; }
 .inspector-section { padding-top:10px; border-top:1px solid var(--line); display:grid; gap:8px; }
 .inspector-section summary { padding-top:0; }
 .inspector-section h3 { margin-bottom:2px; }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Decode IVIM reports and show sender-reported signs, restrictions and text in Explorer. Filter IVIM in the map, archive and notification rules, and reprocess retained unsupported-port captures after upgrading.
+
 - Show a mobile CAM sender’s full recorded trail for the selected period, with controls to fit or clear it.
 
 - Identify GeoNetworking beacons in the packet list and filters. Refresh previously unsupported beacon captures while preserving the original bytes.

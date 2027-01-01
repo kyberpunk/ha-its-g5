@@ -636,6 +636,67 @@ async def exercise_replay(owner):
     print("MQTT replay passed both entry directions, historical revision matching and stable pagination.")
 
 
+async def exercise_ivim(http, owner, session):
+    from tools.fixtures import ivim_frame
+
+    receiver = f"ivim-{secrets.token_hex(4)}"
+    filters = {"receiver": receiver, "message_type": "IVIM"}
+    report, cancellation = ivim_frame(timestamp=100), ivim_frame(status=2, timestamp=200)
+    topic = LAB_TOPIC.replace("+", receiver)
+    await asyncio.to_thread(publish, [(topic, report, False)])
+    latest = await eventually(
+        lambda: owner.call("its_g5/map", filters=filters),
+        lambda result: len(result["items"]) == 1,
+    )
+    point, = latest["items"]
+    assert point["role"] == "ivi_reference" and point["ivim"]["item"]["maximum"] == 80
+    sign = await owner.call("its_g5/detail", packet_id=point["packet_id"])
+    assert sign["ivim_detail"]["containers"][1]["parts"][0]["text"][0]["textContent"] == "Práce na silnici"
+    await asyncio.to_thread(publish, [(topic, cancellation, False)])
+    page = await eventually(lambda: owner.call("its_g5/list", filters=filters), lambda result: len(result["items"]) == 2)
+    ended, received = page["items"]
+    assert ended["ivim"]["status"] == "cancellation" and "item" not in ended["ivim"]
+    assert not (await owner.call("its_g5/detail", packet_id=ended["id"]))["locations"]
+    assert (await owner.call("its_g5/map", filters=filters))["items"] == []
+    historical, = (await owner.call("its_g5/map", filters=filters, mode="observations"))["items"]
+    assert historical["packet_id"] == received["id"] == sign["id"]
+    decoded, = json.loads(await get_export(http, owner, [sign["id"]], "json"))["packets"]
+    assert decoded["ivim_detail"] == sign["ivim_detail"]
+    for row, raw in [(received, report), (ended, cancellation)]:
+        assert await get_export(http, owner, [row["id"]], "raw") == raw
+    rule = {"destination": "persistent_notification", "enabled": True, "message_types": ["IVIM"],
+            "receiver": receiver, "cooldown_seconds": 60}
+    await owner.call("its_g5/configure", settings={"notify_rules": [rule]})
+    session["restart_ivim"] = [
+        {**{key: row[key] for key in ("id", "receiver", "received_us", "topic", "ivim")}, "raw_hex": raw.hex()}
+        for row, raw in [(received, report), (ended, cancellation)]
+    ]
+    SESSION.write_text(json.dumps(session))
+    print("IVIM MQTT reports, latest and historical map queries, inspector and exports passed.")
+
+
+def stage_old_ivim():
+    """Make the two disposable lab captures look as they did before IVIM support."""
+    sys.path.insert(0, "/lab")
+    from custom_components.its_g5.archive import Archive, _V8_DECODE_REFRESH
+
+    session = json.loads(SESSION.read_text())
+    db = Archive(Path("/config/its_g5/archive.sqlite3"))
+    try:
+        assert db._db.execute("PRAGMA user_version").fetchone()[0] == 9
+        for sample in session["restart_ivim"]:
+            row = db.detail(sample["id"])
+            assert row["payload"].hex() == sample["raw_hex"]
+            db.save_decode(row["id"], {"version": "1.0.5", "state": "unsupported",
+                                      "error": "unsupported_btp_port", "security": "unsigned"})
+        with db._db:
+            db._db.execute("DROP INDEX packets_decode_refresh")
+            db._db.execute(f"CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V8_DECODE_REFRESH}")
+            db._db.execute("PRAGMA user_version = 8")
+    finally:
+        db.close()
+
+
 async def exercise_trails(owner):
     from tools.fixtures import moving_cams
 
@@ -698,7 +759,7 @@ async def broker_state_check(owner, connected):
 
 def check_rule_gate():
     sys.path.insert(0, "/lab")
-    from custom_components.its_g5.notifications import RuleGate
+    from custom_components.its_g5.notifications import RuleGate, preview, rule_matches
     from custom_components.its_g5.settings import normalize_settings
 
     rules = normalize_settings({}, {"notify_rules": [{
@@ -717,6 +778,11 @@ def check_rule_gate():
     assert gate.select(rules, row, result, now=0) == (["persistent_notification"], 1)
     assert gate.select(rules, row, result, now=1) == ([], 2)
     assert gate.select(rules, row, result, now=10) == (["persistent_notification"], 1)
+    ivi = {**result, "message_type": "IVIM", "references": [{"kind": "ivim", "text": "Práce na silnici"}]}
+    ivi_rule = {**rules[0], "message_types": ["IVIM"]}
+    assert rule_matches(ivi_rule, row, ivi) and not rule_matches(ivi_rule, row, result)
+    text = preview({**row, "received_us": 10}, ivi)
+    assert "Reported road information" in text and "Práce na silnici" not in text and len(text) <= 450
 
 
 async def restart_check(http, owner):
@@ -726,7 +792,23 @@ async def restart_check(http, owner):
     assert await get_export(http, owner, [sample["id"]], "raw") == bytes.fromhex(sample["raw_hex"])
     await owner.call("its_g5/detail", packet_id=sample["id"])
     assert not await native_states(owner)
-    print("Original bytes and immutable packet ID survived Home Assistant restart.")
+    sign, cancellation = session["restart_ivim"]
+    filters = {"receiver": sign["receiver"], "message_type": "IVIM"}
+    restored = await eventually(
+        lambda: owner.call("its_g5/list", filters=filters), lambda result: len(result["items"]) == 2,
+    )
+    for row, old in zip(restored["items"], [cancellation, sign], strict=True):
+        assert all(row[key] == old[key] for key in ("id", "received_us", "receiver", "topic", "ivim"))
+        assert await get_export(http, owner, [row["id"]], "raw") == bytes.fromhex(old["raw_hex"])
+    point, = (await owner.call("its_g5/map", filters=filters, mode="observations"))["items"]
+    assert point["packet_id"] == sign["id"]
+    assert not (await owner.call("its_g5/map", filters=filters))["items"]
+    status = await owner.call("its_g5/status")
+    assert not status["counters"].get("notifications_called") and not status["counters"].get("notifications_suppressed")
+    rule, = status["settings"]["notify_rules"]
+    assert rule["enabled"] and rule["message_types"] == ["IVIM"]
+    await owner.call("its_g5/configure", settings={"notify_rules": []})
+    print("Schema-8 IVIM captures were reprocessed after Home Assistant restart with their original bytes and IDs.")
 
 
 async def main():
@@ -734,8 +816,12 @@ async def main():
     parser.add_argument("--setup-only", action="store_true")
     parser.add_argument("--native-browser", action="store_true", help="Keep synthetic native markers active for browser checks")
     parser.add_argument("--check-restart", action="store_true")
+    parser.add_argument("--stage-old-ivim", action="store_true", help="Stage the recorded IVIM rows while lab HA is stopped")
     parser.add_argument("--broker-state", choices=("up", "down"))
     args = parser.parse_args()
+    if args.stage_old_ivim:
+        stage_old_ivim()
+        return
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=70)) as http:
         session, token = await lab_auth(http)
         owner = await Socket.open(http, token)
@@ -750,6 +836,7 @@ async def main():
             elif not args.setup_only:
                 check_rule_gate()
                 await exercise(http, token, owner, session, entry_id)
+                await exercise_ivim(http, owner, session)
                 await exercise_trails(owner)
                 await exercise_replay(owner)
                 await exercise_native(http, token, owner, session, entry_id)

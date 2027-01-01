@@ -21,6 +21,7 @@ export interface MessageMetadata {
   message_type?: string | null;
   station_type?: number | string | null;
   mapem?: IntersectionSummary[];
+  ivim?: IvimSummary;
   cam?: {
     speed_cms?: number | null;
     heading_deg?: number | null;
@@ -39,6 +40,59 @@ export interface MessageMetadata {
   };
 }
 
+export interface IvimScope {
+  applicableLanes?: number[];
+  direction?: number;
+  relevanceZoneIds?: number[];
+  detectionZoneIds?: number[];
+  driverAwarenessZoneIds?: number[];
+}
+
+export interface IvimItem extends IvimScope {
+  category: 'speed' | 'end_speed' | 'lane' | 'text' | 'sign';
+  minimum?: number;
+  maximum?: number;
+  unit?: string;
+  laneStatus?: number;
+  text?: string;
+  conditions?: boolean;
+}
+
+export interface IvimSummary {
+  country: string;
+  provider: number;
+  ivi_id: number;
+  status: 'new' | 'update' | 'cancellation' | 'negation' | 'unknown';
+  status_code: number;
+  timestamp_us?: number;
+  valid_from_us?: number;
+  valid_to_us?: number;
+  item?: IvimItem;
+  additional_count?: number;
+  conflicting_speeds?: boolean;
+  speeds_vary_by_lane?: boolean;
+}
+
+interface IvimSign extends IvimItem {
+  catalogue: string;
+  code: unknown;
+  speed_attributes?: { minimum?: number; maximum?: number; unit?: string; unit_code: number }[];
+}
+
+interface IvimPart extends IvimScope {
+  iviType?: number;
+  iviPurpose?: number;
+  laneStatus?: number;
+  conditions?: boolean;
+  signs: IvimSign[];
+  text: { language: string; textContent: string }[];
+  tree_path: string;
+}
+
+export interface IvimDetail extends IvimSummary {
+  containers: { type: string; tree_path: string; parts?: IvimPart[] }[];
+}
+
 export interface Packet extends MessageMetadata {
   id: Id;
   received_us: number;
@@ -55,6 +109,7 @@ export interface Packet extends MessageMetadata {
   byte_length?: number;
   tree?: FieldNode[];
   intersection_layouts?: IntersectionLayout[];
+  ivim_detail?: IvimDetail;
   locations?: Location[];
   capture_time?: number;
   capture_time_source?: string;

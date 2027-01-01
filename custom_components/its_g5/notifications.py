@@ -20,6 +20,7 @@ _OBSERVATION = {
     "DENM": "Road event",
     "MAPEM": "Intersection geometry",
     "SPATEM": "Signal timing",
+    "IVIM": "Reported road information",
     "SREM": "Signal request",
     "SSEM": "Signal request response",
 }

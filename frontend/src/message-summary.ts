@@ -2,6 +2,7 @@ import { MessageMetadata, Packet } from './contracts';
 import { element } from './dom';
 import { compass, roadEvents, stationTypes } from './message-labels';
 import { junctionName, junctionSummary } from './intersection-layout';
+import { iviSummary } from './ivi-report';
 import { t } from './strings';
 
 function eventName(event: NonNullable<MessageMetadata['denm']>): string {
@@ -41,6 +42,7 @@ function validityLabel(seconds: number, language?: string): string {
 }
 
 export function messageLabel(report: MessageMetadata): string | undefined {
+  if (report.ivim) return iviSummary(report.ivim);
   if (report.mapem?.length) return report.mapem.map(junctionName).join(' · ');
   if (report.message_type === 'CAM') return stationName(report.station_type);
   if (report.message_type === 'DENM' && report.denm) {

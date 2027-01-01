@@ -9,6 +9,8 @@ def message_summary(row, references):
         summaries = [dict(ref) for ref in references if ref["kind"] == "intersection" and "lane_count" in ref]
         return {"mapem": summaries} if summaries else {}
     refs = {ref["kind"]: ref for ref in references}
+    if row["message_type"] == "IVIM" and (ivi := refs.get("ivim")):
+        return {"ivim": ivi}
     if row["message_type"] == "CAM":
         heading = refs.get("cam_heading", {}).get("degrees")
         if heading is not None and not 0 <= heading < 360:
