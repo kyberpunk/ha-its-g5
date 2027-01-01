@@ -380,15 +380,18 @@ def _trail_segments(samples, station_type):
     segments = []
     segment = []
     previous_time = None
+    previous_type = None
     for sample in samples:
         position = sample["latitude"], sample["longitude"]
-        usable = sample["station_type"] == station_type and _coordinates(*position)
+        sample_type = sample["station_type"]
+        usable = (sample_type in MOBILE_STATION_TYPES and (station_type is None or sample_type == station_type)
+                  and _coordinates(*position))
         time = sample["received_us"]
         distance = distance_squared(segment[-1], position) if segment and usable else math.inf
         if segment:
             elapsed = time - previous_time
             # A position is continuous within 30 m plus 100 m/s between receptions.
-            if elapsed > _TRAIL_GAP_US or distance > (30 + 100 * elapsed / SECOND_US) ** 2 or (
+            if sample_type != previous_type or elapsed > _TRAIL_GAP_US or distance > (30 + 100 * elapsed / SECOND_US) ** 2 or (
                 elapsed == 0 and distance > 0
             ):
                 if len(segment) > 1:
@@ -397,6 +400,7 @@ def _trail_segments(samples, station_type):
         if usable and (not segment or distance > 0):
             segment.append(position)
         previous_time = time
+        previous_type = sample_type
     if len(segment) > 1:
         segments.append(segment)
     return segments
@@ -791,6 +795,42 @@ class Archive:
         if cam_trails and bounds is not None:
             result["trails"], result["trails_truncated"] = self._cam_trails(filters, rows)
         return result
+
+    def cam_trail(self, packet_id, start_us, end_us, limit=500, cursor=None, snapshot_id=None):
+        """Page a single mobile sender's history with one overlapping sample per page."""
+        if start_us >= end_us:
+            raise ValueError("The start time must precede the end time.")
+        if (cursor is None) != (snapshot_id is None):
+            raise ValueError("A trail continuation requires both a cursor and a snapshot.")
+        anchor = self._db.execute("""
+            SELECT receiver, station_id, station_type, message_type FROM packets WHERE id = ?
+            """, (packet_id,)).fetchone()
+        if anchor is None:
+            raise FileNotFoundError
+        receiver, station_id, station_type, message_type = anchor
+        if message_type != "CAM" or station_id is None or station_type not in MOBILE_STATION_TYPES:
+            raise ValueError("Choose a mobile CAM report to view its trail.")
+        if snapshot_id is None:
+            snapshot_id = self._db.execute("SELECT max(id) FROM packets").fetchone()[0]
+        limit = max(2, _limit(limit))
+        boundary = cursor or (start_us, 0)
+        samples = self._rows("""
+            SELECT p.id, p.received_us, p.station_type, l.latitude, l.longitude
+            FROM packets p INDEXED BY packets_station_time
+            LEFT JOIN locations l ON l.packet_id = p.id AND l.role = 'station'
+            WHERE p.receiver = ? AND p.station_id = ? AND p.message_type = 'CAM'
+                AND p.received_us >= ? AND p.received_us < ? AND p.id <= ?
+                AND (p.received_us, p.id) >= (?, ?)
+            ORDER BY p.received_us, p.id LIMIT ?
+            """, (receiver, station_id, start_us, end_us, snapshot_id, *boundary, limit + 1))
+        next_cursor = None
+        if len(samples) > limit:
+            last = samples[limit - 1]
+            next_cursor = (last["received_us"], last["id"])
+        return {
+            "receiver": receiver, "station_id": station_id, "snapshot_id": snapshot_id,
+            "segments": _trail_segments(samples[:limit], None), "cursor": next_cursor,
+        }
 
     def _cam_trails(self, filters, points):
         anchors = {}

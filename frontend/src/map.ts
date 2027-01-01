@@ -70,6 +70,8 @@ export class TrafficMap {
   private markers?: TrafficMarkers;
   private trailLayer?: LayerGroup;
   private trails: CamTrail[] = [];
+  private fullTrail?: CamTrail;
+  private fullTrailWorld?: number;
   private laneLayer?: LaneOverlay;
   private layout?: IntersectionLayout;
   private movementStyle?: MovementStyle;
@@ -177,6 +179,8 @@ export class TrafficMap {
     this.wheelOrigin = undefined;
     this.raster?.remove();
     this.raster = undefined;
+    this.fullTrail = undefined;
+    this.fullTrailWorld = undefined;
     this.clearTrails();
     this.trailLayer?.remove();
     this.trailLayer = undefined;
@@ -236,9 +240,21 @@ export class TrafficMap {
       wrapLongitude(east), Math.max(...paths.map(point => point[0]))], MAX_ZOOM, this.layoutOnly ? 0 : 17);
   }
 
+  setFullTrail(trail?: CamTrail): void {
+    this.fullTrail = trail;
+    this.fullTrailWorld = undefined;
+    this.drawTrails();
+  }
+
+  fitFullTrail(): void {
+    const points = this.fullTrail?.segments.flatMap(segment =>
+      segment.map(([latitude, longitude]) => ({ latitude, longitude })));
+    if (points?.length) this.fitExtent(this.extentOfPoints(points));
+  }
+
   clearTrails(): void {
     this.trails = [];
-    this.trailLayer?.clearLayers();
+    if (!this.fullTrail) this.trailLayer?.clearLayers();
   }
 
   fitNextResult(): void {
@@ -351,9 +367,16 @@ export class TrafficMap {
     const layer = this.trailLayer;
     const map = this.mapView;
     if (!layer || !map) return;
-    layer.clearLayers();
     const center = map.getCenter().lng;
-    for (const trail of this.trails) {
+    if (this.fullTrail) {
+      const longitude = this.fullTrail.segments.at(-1)?.at(-1)?.[1];
+      if (longitude == null) return;
+      const world = closestLongitude(longitude, center);
+      if (this.fullTrailWorld === world) return;
+      this.fullTrailWorld = world;
+    }
+    layer.clearLayers();
+    for (const trail of this.fullTrail ? [this.fullTrail] : this.trails) {
       const paths = trail.segments.map(segment => {
         let around = center;
         return [...segment].reverse().map(([lat, lon]): [number, number] => {
@@ -362,8 +385,8 @@ export class TrafficMap {
         }).reverse();
       });
       // Leaflet's overlay pane places these paths above tiles and below markers.
-      polyline(paths, { interactive: false, className: 'cam-trail-outline', weight: 6, smoothFactor: 0 }).addTo(layer);
-      polyline(paths, { interactive: false, className: 'cam-trail', weight: 3, smoothFactor: 0 }).addTo(layer);
+      polyline(paths, { interactive: false, className: 'cam-trail-outline', weight: 6, smoothFactor: this.fullTrail ? 1 : 0 }).addTo(layer);
+      polyline(paths, { interactive: false, className: this.fullTrail ? 'cam-trail cam-trail-full' : 'cam-trail', weight: 3, smoothFactor: this.fullTrail ? 1 : 0 }).addTo(layer);
     }
   }
 
@@ -478,16 +501,23 @@ export class TrafficMap {
     this.changeView(() => map.panBy(offsets[event.key], { animate: false }), true);
   }
 
-  private extentOfPoints(points: Observation[]): Bounds {
-    const longitudes = points.map(point => wrapLongitude(point.longitude)).sort((a, b) => a - b);
+  private extentOfPoints(points: Pick<Observation, 'latitude' | 'longitude'>[]): Bounds {
+    let south = 90;
+    let north = -90;
+    const longitudes = [];
+    for (const point of points) {
+      south = Math.min(south, point.latitude);
+      north = Math.max(north, point.latitude);
+      longitudes.push(wrapLongitude(point.longitude));
+    }
+    longitudes.sort((a, b) => a - b);
     let gapIndex = longitudes.length - 1;
     let gap = longitudes[0] + WORLD_WIDTH - longitudes[gapIndex];
     for (let index = 0; index + 1 < longitudes.length; index++) {
       const width = longitudes[index + 1] - longitudes[index];
       if (width > gap) { gap = width; gapIndex = index; }
     }
-    const latitudes = points.map(point => point.latitude);
-    return [longitudes[(gapIndex + 1) % longitudes.length], Math.min(...latitudes), longitudes[gapIndex], Math.max(...latitudes)];
+    return [longitudes[(gapIndex + 1) % longitudes.length], south, longitudes[gapIndex], north];
   }
 
   private refine(points: Observation[]): void {

@@ -1,4 +1,4 @@
-import { Cursor, Destination, Filters, Group, Hass, Id, LayoutReport, MapPage, Observation, Packet, Page, Settings, SignalWindow, Station, Status, Tab } from './contracts';
+import { CamTrail, CamTrailPage, Cursor, Destination, Filters, Group, Hass, Id, LayoutReport, MapPage, Observation, Packet, Page, Settings, SignalWindow, Station, Status, Tab } from './contracts';
 import { button, details, element, input, labeled, select } from './dom';
 import { duration, errorText, identifier, localInput, localTime, messageTypes } from './format';
 import { ExportFormat, packetView } from './inspector';
@@ -72,6 +72,8 @@ class ItsG5Panel extends HTMLElement {
   private laneSelection = 0;
   private laneSource?: { packet_id: Id; index: number; layoutKey?: string; coverage?: number };
   private readonly laneFeedback = element('div', { className: 'lane-feedback toolbar' });
+  private readonly fullTrailFeedback = element('div', { className: 'lane-feedback full-trail-feedback toolbar' });
+  private fullTrailSequence = 0;
   private readonly timeline = new SignalTimeline(() => this.surfaces.close('signals'),
     (filters, limit, cursor) => this.call<Page<Packet>>('list', { filters, limit, cursor }));
   private readonly toolbarObserver = new ResizeObserver(() => this.layoutMap());
@@ -178,7 +180,10 @@ class ItsG5Panel extends HTMLElement {
       this.camTrails = false;
       this.syncMapToolbar();
     }
-    if (changed || changedUser) this.invalidateMapTrails();
+    if (changed || changedUser) {
+      this.invalidateMapTrails();
+      this.clearFullTrail();
+    }
     this.hassState = hass;
     if (changed || changedUser || (wasAdmin && !hass.user?.is_admin)) {
       this.surfaces.close('intersection');
@@ -217,6 +222,7 @@ class ItsG5Panel extends HTMLElement {
     this.visibilityObserver.disconnect();
     this.onScreen = false;
     this.clearMapTrails();
+    this.clearFullTrail();
     this.map.unmount();
     this.toolbarObserver.disconnect();
     this.fitSequence++;
@@ -304,6 +310,7 @@ class ItsG5Panel extends HTMLElement {
     this.surfaces.closeAll();
     this.clearLaneSelection();
     if (this.tab === 'map') {
+      this.clearFullTrail();
       this.clearMapTrails();
       this.map.unmount();
     }
@@ -415,7 +422,8 @@ class ItsG5Panel extends HTMLElement {
     this.mapToolbar.append(this.mapPeriod, this.mapFilter, this.mapMode, this.mapLegend);
     this.mapChoices.hidden = true;
     this.laneFeedback.hidden = true;
-    this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback, this.laneFeedback);
+    this.fullTrailFeedback.hidden = true;
+    this.mapCanvas.append(this.map.root, this.mapToolbar, this.legend, this.mapChoices, this.mapFeedback, this.laneFeedback, this.fullTrailFeedback);
     this.packetDrawer.setAttribute('aria-labelledby', 'map-packet-title');
     this.drawerHeading.id = 'map-packet-title';
     this.drawerBody.id = 'map-packet-body';
@@ -614,7 +622,10 @@ class ItsG5Panel extends HTMLElement {
       Object.assign(filters, { start_us: until - minutes[range] * 60_000_000, end_us: until });
     }
     this.camTrails = camTrails;
-    if (!onlyTrails) this.clearLaneSelection();
+    if (!onlyTrails) {
+      this.clearLaneSelection();
+      this.clearFullTrail();
+    }
     this.invalidateMapTrails();
     if (onlyTrails) {
       this.syncMapToolbar();
@@ -666,6 +677,7 @@ class ItsG5Panel extends HTMLElement {
       if (this.tab === 'settings' && (rebuild || !this.content.querySelector('.settings-grid'))) this.buildSettings();
     } catch (error) {
       if ((error as { code?: string })?.code === 'unauthorized') {
+        this.clearFullTrail();
         this.clearLaneSelection();
         this.surfaces.close('intersection');
       }
@@ -748,6 +760,69 @@ class ItsG5Panel extends HTMLElement {
     }, 350);
   }
 
+  private fullTrailButton(report: Observation | Packet, packetId: Id): HTMLButtonElement | null {
+    if (this.tab !== 'map' || report.message_type !== 'CAM' || report.station_id == null ||
+        !(Number(report.station_type) >= 1 && Number(report.station_type) <= 11)) return null;
+    return button(t('showFullTrail'), () => void this.showFullTrail(packetId, report), 'quiet');
+  }
+
+  private clearFullTrail(): void {
+    this.fullTrailSequence++;
+    this.fullTrailFeedback.hidden = true;
+    this.fullTrailFeedback.replaceChildren();
+    this.map.setFullTrail();
+  }
+
+  private async showFullTrail(packetId: Id, report: Observation | Packet): Promise<void> {
+    this.surfaces.close('choices');
+    this.clearLaneSelection();
+    this.clearFullTrail();
+    const serial = this.fullTrailSequence;
+    const navigation = this.map.navigationRevision;
+    const filters = this.effectiveFilters();
+    const start = Math.max(0, filters.start_us ?? 0);
+    const end = filters.end_us ?? Math.max(report.received_us, Date.now() * 1000) + 1;
+    const segments: CamTrail['segments'] = [];
+    let cursor: Cursor | null = null;
+    let snapshot: Id | undefined;
+    const label = element('span', { text: t('loadingFullTrail') });
+    label.setAttribute('role', 'status');
+    const fit = button(t('fitFullTrail'), () => this.map.fitFullTrail(), 'quiet');
+    fit.disabled = true;
+    const clear = button(t('clearFullTrail'), () => {
+      this.clearFullTrail();
+      this.mapCanvas.querySelector<HTMLElement>('.map-stage')?.focus({ preventScroll: true });
+    }, 'quiet');
+    this.fullTrailFeedback.replaceChildren(label, fit, clear);
+    this.fullTrailFeedback.hidden = false;
+    clear.focus({ preventScroll: true });
+    try {
+      do {
+        const page: CamTrailPage = await this.call('cam_trail', {
+          packet_id: String(packetId), start_us: start, end_us: end,
+          ...(cursor && snapshot != null ? { cursor, snapshot_id: String(snapshot) } : {}),
+        });
+        if (serial !== this.fullTrailSequence) return;
+        segments.push(...page.segments);
+        cursor = page.cursor;
+        snapshot = page.snapshot_id;
+      } while (cursor);
+      if (!segments.length) {
+        label.textContent = t('noFullTrail');
+        return;
+      }
+      const trail = { receiver: report.receiver, station_id: report.station_id!, segments };
+      this.map.setFullTrail(trail);
+      label.textContent = t('fullTrailStation', { station: trail.station_id });
+      label.title = t('dateTime', { start: this.time(start), end: this.time(end) });
+      fit.disabled = false;
+      if (this.map.navigationRevision === navigation) this.map.fitFullTrail();
+    } catch (error) {
+      if (serial !== this.fullTrailSequence) return;
+      label.textContent = errorText(error);
+    }
+  }
+
   private invalidateMapTrails(): void {
     this.mapSequence++;
     this.fitSequence++;
@@ -784,6 +859,7 @@ class ItsG5Panel extends HTMLElement {
     } catch (error) {
       if (serial !== this.mapSequence) return;
       this.mapFailed = true;
+      if ((error as { code?: string })?.code === 'unauthorized') this.clearFullTrail();
       this.clearMapTrails();
       this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.loadMap(); }));
     }
@@ -805,6 +881,7 @@ class ItsG5Panel extends HTMLElement {
     } catch (error) {
       if (serial !== this.fitSequence || navigation !== this.map.navigationRevision) return;
       this.mapFailed = true;
+      if ((error as { code?: string })?.code === 'unauthorized') this.clearFullTrail();
       this.clearMapTrails();
       this.mapFeedback.replaceChildren(this.loadError(error, () => { void this.fitMap(); }));
     }
@@ -929,6 +1006,8 @@ class ItsG5Panel extends HTMLElement {
       actions.append(timeline);
       row.append(note);
     }
+    const fullTrail = this.fullTrailButton(point, point.packet_id);
+    if (fullTrail) actions.append(fullTrail);
     const layout = this.layoutSource(point);
     if (layout) actions.append(button('Show layout', () => void this.showLanes(point)));
     if (point.message_type === 'MAPEM' && point.mapem?.[0] || point.message_type === 'SPATEM' && point.index != null) {
@@ -1004,7 +1083,7 @@ class ItsG5Panel extends HTMLElement {
         packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null,
         (packet.mapem?.length ?? 0) > 1 ? details('Intersections', element('ul', { className: 'intersection-lanes' },
           ...packet.mapem!.map(entry => element('li', { text: `${junctionName(entry)} · ${junctionCounts(entry, this.hassState?.language)}` })))) : null),
-      element('span', { className: 'chip', text: enumText(packet.state) }), inspect);
+      element('span', { className: 'chip', text: enumText(packet.state) }), this.fullTrailButton(packet, packet.id), inspect);
   }
 
   private renderSelection(): void {
@@ -1091,6 +1170,8 @@ class ItsG5Panel extends HTMLElement {
       const index = row.mapem[0].index;
       head.append(button('Explore intersection', () => this.openIntersection(row, index), 'quiet'));
     }
+    const fullTrail = this.fullTrailButton(row, row.id);
+    if (fullTrail) head.append(fullTrail);
     head.append(button(t('open'), () => this.openPacket(row.id), 'quiet'));
     return element('article', { className: 'group-row' }, head, expansion);
   }
@@ -1131,6 +1212,7 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private async showLanes(point: Observation): Promise<void> {
+    this.clearFullTrail();
     const source = this.layoutSource(point);
     if (!source) return;
     if (source.packet_id === this.laneSource?.packet_id && source.index === this.laneSource.index) return;

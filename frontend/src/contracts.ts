@@ -113,6 +113,11 @@ export interface CamTrail {
   segments: [number, number][][];
 }
 
+export interface CamTrailPage extends CamTrail {
+  cursor: Cursor | null;
+  snapshot_id: Id;
+}
+
 export interface MapPage extends Page<Observation> {
   total?: number;
   has_locations?: boolean;

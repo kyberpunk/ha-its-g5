@@ -121,6 +121,8 @@ if (scenario.has('wide')) {
 let finishExtent;
 let finishTrails;
 let delayTrails = false;
+let finishFullTrail;
+window.finishFullTrail = () => finishFullTrail?.();
 let denyMap = false;
 window.delayTrails = () => { delayTrails = true; };
 window.mapDelayed = () => Boolean(finishTrails);
@@ -183,6 +185,16 @@ const hass = {
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/intersection': return { packet_id: '3', layout: testLayout };
       case 'its_g5/intersection_signals': return { items: testSignals.filter(report => report.received_us >= request.start_us - 2e6 && report.received_us < request.end_us), sender: 53, senders: [53], server_time_us: Date.now() * 1000, intersection_id: 42, region: 3 };
+      case 'its_g5/cam_trail':
+        if (scenario.has('delay-full-trail')) await new Promise(resolve => { finishFullTrail = resolve; });
+        if (request.cursor) return {
+          receiver: 'test-receiver', station_id: 7, snapshot_id: '101', cursor: null,
+          segments: [[[50.077, 14.42], [50.078, 14.43], [50.08, 14.44]]],
+        };
+        return {
+          receiver: 'test-receiver', station_id: 7, snapshot_id: '101', cursor: [request.start_us + 60e6, '50'],
+          segments: [[[50.075, 14.412], [50.077, 14.42]]],
+        };
       case 'its_g5/detail':
         if (scenario.has('junction') && request.packet_id === '3') return mapemPacket;
         if (scenario.has('friendly')) return friendlyPackets.find(packet => packet.id === request.packet_id);
@@ -928,6 +940,48 @@ test('GeoNetworking Beacon is available in the packet message-type filter', asyn
     await filter.getByRole('button', { name: 'Apply filters' }).click();
     await page.waitForFunction(() => window.requests.some(request =>
       request.type === 'its_g5/groups' && request.filters.message_type === 'BEACON'));
+    await page.close();
+  });
+});
+
+
+test('full CAM trail pages the selected period and can be fitted or cleared', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+    await page.goto(url + '?friendly&grid');
+    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    const sheet = page.locator('.pick');
+    const full = sheet.getByRole('button', { name: 'Show full CAM trail' });
+    assert.equal(await full.count(), 1);
+    await full.click();
+    await page.getByText('Full CAM trail · Station 7', { exact: true }).waitFor();
+    await page.locator('.cam-trail-full').waitFor({ state: 'attached' });
+    const [first, second] = await page.evaluate(() => window.requests.filter(request => request.type === 'its_g5/cam_trail'));
+    assert.equal(first.packet_id, packet.id);
+    assert.ok(first.end_us - first.start_us >= 60 * 60 * 1e6);
+    assert.deepEqual(second.cursor, [first.start_us + 60e6, '50']);
+    assert.equal(second.snapshot_id, '101');
+    assert.equal(second.end_us, first.end_us);
+    await page.getByRole('button', { name: 'Fit trail', exact: true }).click();
+    await page.waitForFunction(() => window.requests.some(request => request.type === 'its_g5/map' && request.bounds &&
+      request.bounds[0] <= 14.412 && request.bounds[2] >= 14.44));
+    await page.getByRole('button', { name: 'Clear trail', exact: true }).click();
+    await page.locator('.cam-trail-full').waitFor({ state: 'detached' });
+    await page.close();
+  });
+});
+
+test('clearing a loading CAM trail discards its pending response', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+    await page.goto(url + '?friendly&grid&delay-full-trail');
+    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    await page.locator('.pick').getByRole('button', { name: 'Show full CAM trail' }).click();
+    await page.waitForFunction(() => window.requests.some(request => request.type === 'its_g5/cam_trail'));
+    await page.getByRole('button', { name: 'Clear trail', exact: true }).click();
+    await page.evaluate(() => window.finishFullTrail());
+    assert.equal(await page.locator('.cam-trail-full').count(), 0);
+    assert.equal(await page.locator('.full-trail-feedback').isVisible(), false);
     await page.close();
   });
 });

@@ -661,6 +661,18 @@ async def exercise_trails(owner):
         assert len(route) == len(frames) and trail["receiver"] == receiver, trail
         assert route[-1] == [response["items"][0][key] for key in ("latitude", "longitude")]
         assert [point[1] for point in route] == sorted(point[1] for point in route)
+    request = {"packet_id": base["items"][0]["packet_id"], "start_us": filters["start_us"],
+               "end_us": time.time_ns() // 1000, "limit": 2}
+    history = await owner.call("its_g5/cam_trail", **request)
+    assert history["cursor"] and history["receiver"] == receiver
+    segments = history["segments"]
+    while history["cursor"]:
+        history = await owner.call("its_g5/cam_trail", **request, cursor=history["cursor"],
+                                   snapshot_id=history["snapshot_id"])
+        segments.extend(history["segments"])
+    assert len(segments) == len(frames) - 1
+    assert all(previous[-1] == following[0] for previous, following in zip(segments, segments[1:]))
+    await owner.call("its_g5/cam_trail", **{**request, "start_us": request["end_us"]}, expected_error="invalid_input")
     print("Moving CAM trail passed bounded Latest and Cluster observations queries.")
 
 

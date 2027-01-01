@@ -113,6 +113,8 @@ CAM (Cooperative Awareness Message) reports show the station type, reported spee
 
 To see short CAM trajectories, open **Map → Filters**, check **CAM trails**, then choose **Apply filters**. This optional layer starts off on each new panel session and works in both map modes. It links up to 30 seconds of reported positions before the newest visible CAM from each receiver and station ID. Explorer draws up to 20 trails using at most 300 samples per sender. Gaps over five seconds, missing positions, type changes and implausible jumps break a trail. Station IDs can change or be reused, so treat these lines as short sequences of observations.
 
+For a longer route, select a mobile CAM marker or packet row and choose **Show full CAM trail**. Explorer loads that station’s recorded positions from the same receiver across the selected period, including positions outside the current map view. The **Live** period covers the last hour. Choose a longer or custom period for older positions. **Fit trail** frames the route and **Clear trail** returns to the previous map layers. Missing reports and implausible jumps leave breaks in the trail.
+
 ![CAM trails on the Explorer map in Brno with a selected bus reporting 37 km/h and an easterly heading](docs/screenshots/cam-trails.png)
 
 ### Explore intersections and signal phases

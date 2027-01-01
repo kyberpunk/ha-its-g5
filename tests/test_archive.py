@@ -619,3 +619,62 @@ class TestArchive(unittest.TestCase):
         self.assertEqual(self.archive.detail(packet)["payload"], payload)
         self.assertEqual(self.archive.detail(packet)["received_us"], 10)
         self.assertEqual(self.archive.detail(untouched)["error"], "unsupported_btp_port")
+
+    def test_full_cam_trail_pages_entire_period_and_resumes_at_overlapping_sample(self):
+        second = 1_000_000
+
+        def cam(time, lon, *, receiver="north", station=123, station_type=5):
+            return self.sample(time * second, receiver=receiver, station=station, station_type=station_type,
+                               locations=[] if lon is None else [
+                                   {"role": "station", "latitude": 50, "longitude": lon},
+                               ])
+
+        for index in range(310):
+            cam(index, 14 + index / 100_000)
+        cam(310, None)
+        cam(311, 14.00311)
+        anchor = cam(312, 14.00312)
+        cam(311, 14.00311, receiver="south")
+        cam(313, 14.00313, station=124)
+        cam(315, 14.00315)
+        roadside = cam(316, 14.00316, station_type=15)
+        with self.assertRaises(ValueError):
+            self.archive.cam_trail(roadside, 2 * second, 314 * second)
+        with self.assertRaises(ValueError):
+            self.archive.cam_trail(anchor, 2 * second, 314 * second, cursor=(3 * second, anchor))
+
+        first = self.archive.cam_trail(anchor, 2 * second, 314 * second, limit=300)
+        self.assertEqual(len(first["segments"][0]), 300)
+        self.assertEqual(first["segments"][0][0], (50, 14.00002))
+        self.assertEqual(first["segments"][0][-1], (50, 14.00301))
+        # A late reception in the same interval belongs to the next snapshot.
+        cam(313, 14.00313)
+        rest = self.archive.cam_trail(anchor, 2 * second, 314 * second, limit=300,
+                                      cursor=first["cursor"], snapshot_id=first["snapshot_id"])
+        self.assertIsNone(rest["cursor"])
+        self.assertEqual(rest["segments"][0][0], first["segments"][0][-1])
+        self.assertEqual(rest["segments"][0][-1], (50, 14.00309))
+        self.assertEqual(rest["segments"][1], [(50, 14.00311), (50, 14.00312)])
+        self.assertEqual(self.archive.cam_trail(anchor, 312 * second, 314 * second)["segments"],
+                         [[(50, 14.00312), (50, 14.00313)]])
+
+    def test_full_cam_trail_handles_gaps_and_identical_timestamps_at_the_page_boundary(self):
+        def cam(time, longitude):
+            return self.sample(time * 1_000_000, station_type=5, locations=[] if longitude is None else [
+                {"role": "station", "latitude": 0, "longitude": longitude},
+            ])
+
+        first_id = cam(1, 179.9998)
+        cam(2, 179.9999)
+        cam(2, None)
+        cam(2, -179.9999)
+        cam(3, -179.9998)
+        cursor = snapshot = None
+        segments = []
+        while True:
+            page = self.archive.cam_trail(first_id, 0, 4_000_000, limit=2, cursor=cursor, snapshot_id=snapshot)
+            segments.extend(page["segments"])
+            cursor, snapshot = page["cursor"], page["snapshot_id"]
+            if not cursor:
+                break
+        self.assertEqual(segments, [[(0, 179.9998), (0, 179.9999)], [(0, -179.9999), (0, -179.9998)]])

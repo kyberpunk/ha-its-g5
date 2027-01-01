@@ -413,3 +413,6 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 .junction-diagram .diagram-link { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(4.5rem,auto);
   align-items:center; gap:.3rem; width:100%; }
 .junction-diagram .diagram-link small { text-align:end; }
+
+.full-trail-feedback { max-width:calc(100% - 24px); }
+.map-canvas:has(.full-trail-feedback:not([hidden])) > .map-feedback { bottom:76px; }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a mobile CAM sender’s full recorded trail for the selected period, with controls to fit or clear it.
+
 - Identify GeoNetworking beacons in the packet list and filters. Refresh previously unsupported beacon captures while preserving the original bytes.
 
 - Show MAPEM lane and connection summaries, geographic centerlines, and a schematic connection view in Intersection Explorer.

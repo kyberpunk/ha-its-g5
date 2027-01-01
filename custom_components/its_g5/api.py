@@ -81,7 +81,7 @@ def _wire(value, key=None):
         if key == "cursor" and len(value) == 2:
             return [value[0], str(value[1])]
         return [_wire(child) for child in value]
-    if type(value) is int and (key in {"id", "packet_id", "source_packet_id"} or abs(value) > 2**53 - 1):
+    if type(value) is int and (key in {"id", "packet_id", "source_packet_id", "snapshot_id"} or abs(value) > 2**53 - 1):
         return str(value)
     return value
 
@@ -141,6 +141,13 @@ async def _map(runtime, connection, msg):
     return await runtime.db(
         "map_points", filters, msg["limit"], msg["mode"], msg.get("bounds"),
         msg["extent_only"], mobile_since, msg.get("cam_trails", False),
+    )
+
+
+async def _cam_trail(runtime, connection, msg):
+    start, end = _interval(msg)
+    return await runtime.db(
+        "cam_trail", msg["packet_id"], start, end, msg["limit"], msg.get("cursor"), msg.get("snapshot_id"),
     )
 
 
@@ -377,6 +384,14 @@ def register(hass):
                 probatio.All(probatio.Coerce(float), probatio.Range(min=-90, max=90)),
             )),
         }, _map),
+        "cam_trail": ({
+            probatio.Required("packet_id"): _ID,
+            probatio.Required("start_us"): _TIME,
+            probatio.Required("end_us"): _TIME,
+            probatio.Optional("limit", default=500): probatio.All(int, probatio.Range(min=2, max=PAGE_LIMIT)),
+            probatio.Optional("cursor"): probatio.ExactSequence((_TIME, _ID)),
+            probatio.Optional("snapshot_id"): _ID,
+        }, _cam_trail),
         "detail": ({probatio.Required("packet_id"): _ID}, _get_detail),
         "intersection": ({
             probatio.Required("packet_id"): _ID, probatio.Required("index"): _INDEX,
