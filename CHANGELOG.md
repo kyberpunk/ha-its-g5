@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open signal timelines from SPATEM map reports, show reported phases in the packet inspector, and refresh the panel module URL when the bundle changes.
 - Add a grouped SPATEM timeline with recorded phases by intersection and signal group.
 - Decode bounded ITS-G5 frames with the eight- and twelve-byte trailers observed in V2X2MAP captures. Explorer flags the unidentified bytes and retries archived packets that previously failed the trailer check.
 - Show reported SPATEM phase counts and expandable per-group details in the packet list, map drawer and selected map marker. Older SPATEM packets get summaries as the archive decoder catches up.

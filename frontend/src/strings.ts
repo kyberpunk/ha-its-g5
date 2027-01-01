@@ -32,6 +32,7 @@ export const en = {
   signalTimeline: 'Signal timeline', signalWindow: 'History window', signalEarlier: 'Earlier', signalLater: 'Later',
   signalTimelineClose: 'Close signal timeline',
   signalReadAt: 'Read phases at {time}', signalNoReport: 'No report', signalEmpty: 'No decoded signal phases in this window.',
+  signalPacketEmpty: 'No decoded signal phases in this packet.',
   signalTimelineNote: 'Times are measured at MQTT reception. A reported phase carries forward for up to 2 seconds.',
   reportedPosition: 'Reported position',
   latest: 'Latest positions', observations: 'Cluster observations', fit: 'Fit points',

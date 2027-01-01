@@ -143,11 +143,16 @@ async def _map(runtime, connection, msg):
 
 async def _inspected_row(runtime, row):
     result = await runtime.decode_row(row)
-    if row["message_type"] == "SPATEM":
-        observations = await runtime.db("map_points", {"ids": [row["id"]]}, PAGE_LIMIT, "observations")
-        derived = [point for point in observations["items"] if point["derived"]]
-        result = {**result, "locations": [*result.get("locations", []), *derived]}
-    return _public_row(row, result)
+    if row["message_type"] != "SPATEM":
+        return _public_row(row, result)
+    observations = await runtime.db("map_points", {"ids": [row["id"]]}, PAGE_LIMIT, "observations")
+    derived = [point for point in observations["items"] if point["derived"]]
+    packet = _public_row(row, {**result, "locations": [*result.get("locations", []), *derived]})
+    packet["signal_intersections"] = [
+        {"intersection_id": report["intersection_id"], "region": report.get("region"), "groups": report["signal_states"]}
+        for report in packet["references"] if report["kind"] == "intersection" and report.get("signal_states")
+    ]
+    return packet
 
 
 async def _get_detail(runtime, connection, msg):

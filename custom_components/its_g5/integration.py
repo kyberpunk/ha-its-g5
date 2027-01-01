@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from hashlib import sha256
 from pathlib import Path
 
 from homeassistant.components import frontend, mqtt, panel_custom
@@ -19,8 +20,10 @@ _PLATFORMS = [Platform.SENSOR, Platform.GEO_LOCATION]
 
 async def async_setup(hass, config):
     """Register routes once for the lifetime of the Home Assistant server."""
-    hass.data[DOMAIN] = {"live_listeners": set()}
     assets = Path(__file__).parent / "www"
+    bundle = await hass.async_add_executor_job((assets / "panel.js").read_bytes)
+    revision = sha256(bundle).hexdigest()[:12]
+    hass.data[DOMAIN] = {"live_listeners": set(), "panel_url": f"{STATIC_URL}/panel.js?v={revision}"}
     await hass.http.async_register_static_paths([StaticPathConfig(STATIC_URL, str(assets), False)])
     api.register(hass)
     return True
@@ -37,7 +40,7 @@ async def async_setup_entry(hass, entry):
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
         await panel_custom.async_register_panel(
             hass, PANEL_PATH, "its-g5-panel", NAME, "mdi:traffic-light",
-            module_url=f"{STATIC_URL}/panel.js", require_admin=explorer_access(entry) != EXPLORER_ACCESS_ALL,
+            module_url=hass.data[DOMAIN]["panel_url"], require_admin=explorer_access(entry) != EXPLORER_ACCESS_ALL,
         )
     except (OSError, sqlite3.Error, HomeAssistantError) as err:
         await runtime.stop()

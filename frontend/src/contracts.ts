@@ -7,6 +7,7 @@ export type Filters = {
   message_type?: string;
   station_id?: number;
   intersection_id?: number;
+  region?: number;
   denm_origin?: number;
   denm_sequence?: number;
   security?: string;

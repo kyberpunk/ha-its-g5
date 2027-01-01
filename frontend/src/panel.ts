@@ -4,8 +4,8 @@ import { duration, errorText, identifier, localInput, localTime, messageTypes } 
 import { ExportFormat, packetView } from './inspector';
 import { TrafficMap } from './map';
 import { settingsView, updateNativeSummary } from './settings-view';
-import { signalGroups } from './signal-groups';
-import { SignalTimeline } from './signal-timeline';
+import { signalGroups, signalIntersectionName } from './signal-groups';
+import { SignalTimeline, TimelineIntersection } from './signal-timeline';
 import { enumText, t } from './strings';
 import { SurfaceHistory } from './surfaces';
 import css from './styles.css';
@@ -800,8 +800,35 @@ class ItsG5Panel extends HTMLElement {
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
     const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
       element('p', { text: subtitle }), element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
-      signalGroups(point.signal_intersections));
+      point.message_type === 'SPATEM' ? signalGroups(point.signal_intersections) : null);
     const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
+    if (point.message_type === 'SPATEM' && point.station_id != null && point.intersection_id != null) {
+      const intersection: TimelineIntersection = { intersection_id: point.intersection_id, region: point.region ?? null };
+      const station = point.station_id;
+      const note = element('p', { className: 'form-note' });
+      note.setAttribute('role', 'status');
+      const timeline = button(t('signalTimeline'), async () => {
+        const active = this.effectiveFilters();
+        const filters: Filters = { ...active, receiver: point.receiver, station_id: station, message_type: 'SPATEM',
+          intersection_id: intersection.intersection_id, region: intersection.region ?? undefined,
+          end_us: Math.min(active.end_us ?? Infinity, point.received_us + 1) };
+        timeline.disabled = true;
+        note.textContent = t('loading');
+        try {
+          const { items: [group] } = await this.call<Page<Group>>('groups', { filters, limit: 1 });
+          if (!timeline.isConnected || this.surfaces.top !== 'choices') return;
+          note.textContent = group ? '' : t('signalEmpty');
+          if (group) this.openSignalTimeline(group, signalIntersectionName(intersection), filters, () => timeline, intersection);
+        } catch (error) {
+          note.textContent = errorText(error);
+        } finally {
+          timeline.disabled = false;
+        }
+      }, 'quiet');
+      timeline.setAttribute('aria-haspopup', 'dialog');
+      actions.append(timeline);
+      row.append(note);
+    }
     const source = point.source_packet_id;
     if (source != null && point.derived) actions.append(button(t('sourceMapem'), () => this.openPacket(source)));
     const action = point.denm_origin != null && point.denm_sequence != null
@@ -864,7 +891,7 @@ class ItsG5Panel extends HTMLElement {
     return element('article', { className: 'packet-row' }, choose, element('span', { className: 'packet-type', text: packet.message_type || t('unknown') }),
       element('div', { className: 'row-body' }, element('strong', { text: packet.summary || label }),
         element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
-        signalGroups(packet.signal_intersections, id)),
+        packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null),
       element('span', { className: 'chip', text: enumText(packet.state) }), inspect);
   }
 
@@ -905,7 +932,7 @@ class ItsG5Panel extends HTMLElement {
     const head = element('div', { className: 'group-head' }, element('span', { className: 'packet-type', text: row.message_type || t('unknown') }),
       element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: row.summary || '' }),
         element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),
-        signalGroups(row.signal_intersections, key)),
+        row.message_type === 'SPATEM' ? signalGroups(row.signal_intersections, key) : null),
       element('span', { className: 'chip', text: `${t('count')} ${row.count}` }));
     const expansion = element('div', { className: 'group-expansion' });
     const show = button(t('showGroup'), () => {
@@ -939,23 +966,27 @@ class ItsG5Panel extends HTMLElement {
     if (this.openGroups.has(key)) void load();
     head.append(show);
     if (row.message_type === 'SPATEM') {
-      const timeline = button(t('signalTimeline'), () => {
-        const clock = new Intl.DateTimeFormat(this.hassState?.language, {
-          timeZone: this.hassState?.config?.time_zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-        });
-        this.surfaces.open('signals', () => {
-          this.timeline.dismiss();
-          [...this.list.querySelectorAll<HTMLButtonElement>('[data-timeline-key]')]
-            .find(button => button.dataset.timelineKey === key)?.focus({ preventScroll: true });
-        });
-        this.timeline.open(row, label, filters(), value => this.time(value), value => clock.format(value / 1000));
-      }, 'quiet');
+      const timeline = button(t('signalTimeline'), () => this.openSignalTimeline(row, label, filters(), () =>
+        [...this.list.querySelectorAll<HTMLButtonElement>('[data-timeline-key]')]
+          .find(button => button.dataset.timelineKey === key)), 'quiet');
       timeline.dataset.timelineKey = key;
       timeline.setAttribute('aria-haspopup', 'dialog');
       head.append(timeline);
     }
     head.append(button(t('open'), () => this.openPacket(row.id), 'quiet'));
     return element('article', { className: 'group-row' }, head, expansion);
+  }
+
+  private openSignalTimeline(row: Group, label: string, filters: Filters, opener: () => HTMLButtonElement | undefined,
+    intersection?: TimelineIntersection): void {
+    const clock = new Intl.DateTimeFormat(this.hassState?.language, {
+      timeZone: this.hassState?.config?.time_zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    this.surfaces.open('signals', () => {
+      this.timeline.dismiss();
+      opener()?.focus({ preventScroll: true });
+    });
+    this.timeline.open(row, label, filters, value => this.time(value), value => clock.format(value / 1000), intersection);
   }
 
   private locationPacket(): string | undefined {

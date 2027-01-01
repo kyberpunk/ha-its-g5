@@ -9,6 +9,7 @@ import secrets
 import struct
 import sys
 import time
+from hashlib import sha256
 from pathlib import Path
 
 import aiohttp
@@ -228,6 +229,13 @@ async def exercise(http, token, owner, session, entry_id):
     sys.path.insert(0, "/lab")
     from tools.fixtures import fixtures
 
+    panels = await owner.call("get_panels")
+    module = panels["its-g5"]["config"]["_panel_custom"]["module_url"]
+    async with http.get(f"{BASE_URL}{module}") as response:
+        response.raise_for_status()
+        bundle = await response.read()
+    assert module == f"/its_g5_assets/panel.js?v={sha256(bundle).hexdigest()[:12]}", module
+
     run = secrets.token_hex(4)
     receivers = [f"front-{run}", f"rear-{run}"]
     started = time.time_ns() // 1000
@@ -318,6 +326,7 @@ async def exercise(http, token, owner, session, entry_id):
     assert next(point for point in observations["items"] if point["packet_id"] == spatem["id"])["signal_intersections"] == expected_signal
     mapem = next(row for row in rows if row["message_type"] == "MAPEM")
     spatem_detail = await owner.call("its_g5/detail", packet_id=spatem["id"])
+    assert spatem_detail["signal_intersections"] == expected_signal, spatem_detail
     assert any(point.get("derived") and point["source_packet_id"] == mapem["id"]
                for point in spatem_detail["locations"]), spatem_detail
     stations = await owner.call("its_g5/stations", filters=filters)

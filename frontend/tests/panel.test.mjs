@@ -66,7 +66,7 @@ const signalReports = [
   { intersection_id: 42, region: 3, groups: [{ group: 2, phase: 'protected-Movement-Allowed' }, { group: 1, phase: 'stop-And-Remain' }] },
   { intersection_id: 43, region: 3, groups: [{ group: 1, phase: 'dark' }] },
 ];
-const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, role: 'intersection', derived: true,
+const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, region: 3, role: 'intersection', derived: true,
   source_packet_id: '3', signal_intersections: signalReports.slice(0, 1) };
 const signalPacket = { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing',
   signal_intersections: signalReports };
@@ -78,6 +78,7 @@ const signalHistory = [signalPacket, ...[-1, -4, -8, -9, -10, -130].map((seconds
 const signalGroup = { ...group, ...signalPacket, count: signalHistory.length, first_received_us: signalHistory.at(-1).received_us };
 const hazard = { ...observation, packet_id: '5', message_type: 'DENM', longitude: 14.49, role: 'event', denm_origin: 11, denm_sequence: 4 };
 const points = scenario.has('positionless') ? [] : scenario.has('roles') || scenario.has('signals') ? [derived, hazard] : [observation, intersection];
+if (scenario.has('signals-overlap')) points.push({ ...intersection, latitude: derived.latitude });
 if (scenario.has('wide')) {
   for (let index = 0; index < 501; index++) points.push({ ...observation, packet_id: String(100 + index) });
   points.push({ ...intersection, packet_id: '25', latitude: 48.21, longitude: 16.37 });
@@ -124,6 +125,7 @@ const hass = {
       case 'its_g5/stations': return { items: [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/detail':
         if (request.packet_id === packet.id) return packet;
+        if (scenario.has('signals') && request.packet_id === derived.packet_id) return signalPacket;
         if (scenario.has('roles') && request.packet_id === derived.packet_id) {
           return { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing', locations: [derived] };
         }
@@ -504,12 +506,13 @@ test('derived positions link to source geometry and DENM reports open their acti
   });
 });
 
-test('SPATEM summaries stay compact in rows and scope map phases to the selected intersection', async () => {
+test('SPATEM phases and timeline are visible in overlapping map reports and packet details', async () => {
   await runBrowser(async (browser, url) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-    await page.goto(url + '?grid&signals');
-    await page.getByRole('button', { name: /Derived from MAPEM.*SPATEM/ }).click();
-    const marker = page.getByRole('region', { name: 'Intersection 42' });
+    await page.goto(url + '?grid&signals&signals-overlap');
+    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    const choices = page.getByRole('region', { name: '2 positions' });
+    const marker = choices.getByRole('article').filter({ hasText: 'SPATEM' });
     const mapSummary = marker.locator('.signal-groups > summary');
     await mapSummary.getByText('2 reported groups', { exact: true }).waitFor();
     await mapSummary.getByText('1 stop', { exact: true }).waitFor();
@@ -518,6 +521,24 @@ test('SPATEM summaries stay compact in rows and scope map phases to the selected
     await mapSummary.click();
     await marker.getByText('Group 2 · Protected green', { exact: true }).waitFor();
     assert.equal(await marker.getByText('Intersection 43 · Region 3', { exact: true }).count(), 0);
+    await marker.getByRole('button', { name: 'Inspect packet' }).click();
+    const inspector = page.getByRole('dialog', { name: 'Packet 4' });
+    await inspector.getByText('3 reported groups', { exact: true }).click();
+    await inspector.getByText('Intersection 43 · Region 3', { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: 'Close packet inspector' }).click();
+    await inspector.waitFor({ state: 'hidden' });
+    const open = marker.getByRole('button', { name: 'Signal timeline' });
+    await open.click();
+    const timeline = page.getByRole('dialog', { name: 'Signal timeline' });
+    await timeline.getByRole('heading', { name: 'Intersection 42 · Region 3' }).waitFor();
+    assert.equal(await timeline.getByRole('heading', { name: 'Intersection 43 · Region 3' }).count(), 0);
+    const request = await page.evaluate(() => window.requests.find(request => request.type === 'its_g5/groups' && request.limit === 1));
+    assert.equal(request.filters.region, 3);
+    assert.equal(request.filters.intersection_id, 42);
+    assert.equal(request.filters.end_us, packet.received_us + 1);
+    await timeline.getByRole('button', { name: 'Close signal timeline' }).click();
+    await timeline.waitFor({ state: 'hidden' });
+    await expectFocus(open);
 
     await page.getByRole('navigation').getByRole('button', { name: 'Messages', exact: true }).click();
     const grouped = page.locator('.group-head .signal-groups');

@@ -30,13 +30,15 @@ export function signalPhase(phase: string): { category: Category; label: string 
   return { category, label: t(label) };
 }
 
-export function signalIntersectionName(intersection: SignalIntersection): string {
+export function signalIntersectionName(intersection: Pick<SignalIntersection, 'intersection_id' | 'region'>): string {
   return intersection.region == null ? t('signalIntersection', { id: intersection.intersection_id })
     : t('signalRegionalIntersection', { region: intersection.region, id: intersection.intersection_id });
 }
 
-export function signalGroups(intersections?: SignalIntersection[], rowKey?: string): HTMLDetailsElement | null {
-  if (!intersections?.some(intersection => intersection.groups.length)) return null;
+export function signalGroups(intersections?: SignalIntersection[], rowKey?: string): HTMLElement {
+  if (!intersections?.some(intersection => intersection.groups.length)) {
+    return element('p', { className: 'form-note', text: t('signalPacketEmpty') });
+  }
   const counts: Record<Category, number> = { stop: 0, green: 0, transition: 0, dark: 0, unknown: 0 };
   const details = element('details', { className: 'signal-groups' });
   if (rowKey != null) details.dataset.signalRow = rowKey;

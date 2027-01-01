@@ -13,6 +13,7 @@ type Sample = { at: number; phase: string };
 type Segment = { start: number; end: number; phase: string };
 type Report = { intersection: SignalIntersection; lanes: Map<number, Sample[]> };
 type ReadPage = (filters: Filters, limit: number, cursor?: Cursor) => Promise<Page<Packet>>;
+export type TimelineIntersection = Pick<SignalIntersection, 'intersection_id' | 'region'>;
 
 function collectReports(packets: Packet[]): Report[] {
   const reports = new Map<string, Report>();
@@ -65,7 +66,8 @@ export class SignalTimeline {
     this.dialog.append(element('div', { className: 'inspector-head' }, element('div', {}, title, this.context), close), this.body);
   }
 
-  open(group: Group, label: string, filters: Filters, date: (value: number) => string, clock: (value: number) => string): void {
+  open(group: Group, label: string, filters: Filters, date: (value: number) => string, clock: (value: number) => string,
+    intersection?: TimelineIntersection): void {
     this.context.textContent = label;
     const latestEnd = group.last_received_us + 1_000_000;
     const oldest = Math.floor((latestEnd - 1 - group.first_received_us) / WINDOW_US);
@@ -107,7 +109,11 @@ export class SignalTimeline {
         do {
           const page = await this.readPage(restriction, PAGE, cursor ?? undefined);
           if (sequence !== this.sequence) return;
-          packets.push(...page.items.filter(packet => packet.signal_intersections?.length));
+          for (const packet of page.items) {
+            const reports = intersection ? packet.signal_intersections?.filter(report =>
+              report.intersection_id === intersection.intersection_id && report.region === intersection.region) : packet.signal_intersections;
+            if (reports?.length) packets.push({ ...packet, signal_intersections: reports });
+          }
           cursor = page.cursor;
         } while (cursor);
         chart.replaceChildren(timelineChart(packets.reverse(), start, end, clock));
