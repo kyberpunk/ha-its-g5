@@ -36,7 +36,7 @@ node tests/lab_browser.mjs
 
 Playwright also accepts a locally installed Chromium via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The browser case follows a derived SPATEM marker to its MAPEM source, checks the packet drawer and other tabs, and compares a mobile download to the original MQTT bytes. It checks the standard Home Assistant Map strategy and a Map card using only the `its_g5` geolocation source. The browser case uses temporary dashboard configurations and the `native-fixtures/its/+/packet` topic on the disposable broker. It removes its temporary dashboards, disables sharing and restores the lab topic at the end.
 
-Browser test captures go to `frontend/test-results/lab/` by default. The documentation shows synthetic packets and shared locations on rendered Prague street maps. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+Browser test captures go to `frontend/test-results/lab/` by default. The README desktop screenshot shows real V2X2MAP traffic around Brno, including CAMs with the capture-trailer diagnostic. The native map and mobile examples use synthetic traffic in Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 [Desktop map](docs/screenshots/desktop-map.png) · [Mobile map](docs/screenshots/mobile-map.png) · [Mobile packet inspector](docs/screenshots/mobile-packet.png) · [Home Assistant Map](docs/screenshots/native-map.png)
 

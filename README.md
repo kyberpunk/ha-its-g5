@@ -84,7 +84,9 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 
 **Explorer map and packet drawer**
 
-![ITS-G5 Explorer showing synthetic packet markers over streets in Prague, with filters above and the packet drawer below](docs/screenshots/desktop-map.png)
+![ITS-G5 Explorer in dark mode showing vehicle and roadside-unit markers near Brno, a selected DENM event and the packet drawer](docs/screenshots/desktop-map.png)
+
+Real V2X2MAP traffic received around Brno. The selected DENM report shows its location and age. The packet drawer includes CAMs decoded from captures with an eight-byte trailer.
 
 **Native Home Assistant Map**
 
@@ -95,7 +97,7 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 <img src="docs/screenshots/mobile-map.png" alt="Explorer map in the Home Assistant dark theme with local markers and a compact packet drawer" width="360" />
 <img src="docs/screenshots/mobile-packet.png" alt="Mobile packet inspector showing an unverified signed CAM message, its coordinates, download options and protocol fields" width="360" />
 
-The screenshots show synthetic traffic in Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+The native map and mobile examples use synthetic traffic in Prague. [Map data © OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 ## Use
 
