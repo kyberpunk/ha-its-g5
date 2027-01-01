@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Decode bounded ITS-G5 frames with the eight-byte trailer observed in a V2X2MAP capture. Explorer flags the unidentified bytes and retries archived packets that previously failed the trailer check.
 - Added an Explorer access option that gives signed-in Home Assistant users read-only access to the map, archive and packet downloads. The default is administrators only.
 - Replaced the Explorer map with a bundled Leaflet map, responsive filters and packet drawer, and persistent manual views. Fit points uses the full matching extent. Latest DENM positions follow action updates, and observation clusters count packet receptions.
 - Added optional sharing of current roadside units, intersections, reported hazards and mobile positions as Home Assistant geolocation entities. Sharing defaults to off. The archive migration adds bounded DENM replay suppression metadata and preserves original frames.

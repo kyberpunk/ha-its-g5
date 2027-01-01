@@ -68,6 +68,8 @@ Each publication carries the raw bytes of one captured IEEE 802.11 frame, starti
 
 The optional status topic `its/+/status` accepts `online` and `offline`, including retained status. It shows the last status reported by the sender. Explorer skips retained packet replays on the packet topic.
 
+If a capture contains the observed eight-byte trailer after a decodable frame, Explorer shows the message type and labels the packet **Partial** with an **Unrecognized capture trailer** diagnostic. **Original bytes** retains the full MQTT payload. A PCAP export contains the protocol-bounded frame. On upgrade, Explorer retries previously archived packets that failed the frame-trailer check.
+
 ## Alternative receiver compatibility
 
 Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT message on a matching topic. Configure the topic pattern to match the sender and verify a sample in the packet inspector before relying on its decoded fields.
@@ -75,7 +77,7 @@ Other receivers can feed Explorer if they publish one raw ITS-G5 frame per MQTT 
 | Source | Verification status |
 | --- | --- |
 | Synthetic binary MQTT publisher | Verified in Docker through Home Assistant MQTT, including decoding, archiving, visualization and byte-for-byte export. [Test report](TESTING.md#coverage) |
-| V2X2MAP Android over USB | The reviewed source matches the MQTT contract. Physical receiver, phone and VPN testing remains pending. [V2X2MAP source](https://github.com/pit711/v2x2map/tree/c143be555c6bf6b2e744734c9a680dea19fbb271/android) |
+| V2X2MAP Android | A real frame captured over Bluetooth and archived by Home Assistant was decoded as CAM in an offline check. The reviewed USB path uses the same MQTT payload format. Live USB and VPN recovery testing remains pending. [V2X2MAP source](https://github.com/pit711/v2x2map/tree/c143be555c6bf6b2e744734c9a680dea19fbb271/android) |
 | Direct MQTT or another receiver | Expected when the publisher emits the same raw frame format to a broker Home Assistant can subscribe to. The OpenTrafficMap firmware has a raw `packet` publisher, so a wired receiver is a candidate. The OpenTrafficMap broker’s documented `packet/json` feed uses a different format. [OpenTrafficMap firmware publisher](https://codeberg.org/opentrafficmap/its-g5-receiver-firmware/src/branch/main/main/mqtt.cpp) · [OpenTrafficMap MQTT topics](https://wiki.opentrafficmap.org/en%3Asoftware%3Amqtt#topics) |
 
 ## Screenshots

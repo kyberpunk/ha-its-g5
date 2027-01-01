@@ -232,6 +232,8 @@ async def exercise(http, token, owner, session, entry_id):
     receivers = [f"front-{run}", f"rear-{run}"]
     started = time.time_ns() // 1000
     frames = fixtures()
+    original_cam = next(payload for _, label, payload in frames if label == "cam")
+    frames.insert(0, ("front", "cam-with-capture-trailer", original_cam + bytes(range(8))))
     expected = []
     messages = []
     origin = {}
@@ -240,7 +242,7 @@ async def exercise(http, token, owner, session, entry_id):
         receiver = origin[original_receiver]
         if label in {"cam", "denm", "mapem", "spatem", "srem", "ssem"}:
             message_type = label.upper()
-        elif label in {"signed-digest", "signed-certificate", "duplicate"}:
+        elif label in {"signed-digest", "signed-certificate", "duplicate", "cam-with-capture-trailer"}:
             message_type = "CAM"
         else:
             message_type = None
@@ -271,6 +273,9 @@ async def exercise(http, token, owner, session, entry_id):
         assert await get_export(http, owner, [row["id"]], "raw") == raw
         samples[row["id"]] = raw
     malformed = next(row for row in rows if row["state"] == "malformed")
+    recovered = next(row for row in rows if row["error"] == "unrecognized_capture_trailer")
+    assert (recovered["state"], recovered["message_type"]) == ("partial", "CAM")
+    assert (await get_export(http, owner, [recovered["id"]], "pcap"))[40:] == original_cam
     cam = next(row for row in rows if row["message_type"] == "CAM")
     signed = [row for row in rows if row["security"] == "signed_unverified"]
     assert signed, rows

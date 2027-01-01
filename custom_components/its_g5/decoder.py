@@ -8,9 +8,10 @@ from zlib import crc32
 
 from .decoder_fields import field, group, has_unknown, project
 
-DECODER_VERSION = "1.0.0"
+DECODER_VERSION = "1.0.1"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
+_CAPTURE_TRAILER_BYTES = 8
 _ASN_LOCK = Lock()
 
 # ETSI TS 103 248 port allocations with the corresponding ItsPduHeader IDs.
@@ -144,15 +145,22 @@ def _parse_mac(data, tree):
 
 
 def _set_frame_extent(data, end, result):
-    """Use exactly the bounded frame, omitting a confirmed FCS in classic PCAP."""
+    """Keep the protocol-defined frame separate from bytes in the capture trailer."""
     trailer = data[end:]
-    if trailer:
-        if len(trailer) != 4 or crc32(data[:end]) != int.from_bytes(trailer, "little"):
-            _malformed("unexpected_frame_trailer")
+    if len(trailer) == 4 and crc32(data[:end]) == int.from_bytes(trailer, "little"):
         result["tree"].append(field(
             "", "fcs", trailer.hex(), "Present in the MQTT bytes and omitted from PCAP",
             description="IEEE 802.11 frame check sequence.",
         ))
+    elif len(trailer) == _CAPTURE_TRAILER_BYTES:
+        # Observed in a V2X2MAP MQTT capture. Its contents and origin are unknown.
+        result.update(state="partial", error="unrecognized_capture_trailer")
+        result["tree"].append(field(
+            "", "captureTrailer", trailer.hex(), "Unidentified bytes omitted from PCAP",
+            description="Bytes after the protocol-defined frame. The original MQTT payload retains them.",
+        ))
+    elif trailer:
+        _malformed("unexpected_frame_trailer")
     result.update(link_type=_LINK_IEEE80211, frame_offset=0, frame_length=end)
 
 

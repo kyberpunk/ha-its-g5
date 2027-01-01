@@ -134,6 +134,10 @@ _MIGRATIONS = (
                 > (denm_cutoffs.reference_ms, denm_cutoffs.blocked, denm_cutoffs.packet_id);
     END;
     """,
+    """
+    UPDATE packets SET state = 'pending', error = NULL, version = NULL, summary = NULL
+    WHERE state = 'malformed' AND error = 'unexpected_frame_trailer' AND version = '1.0.0';
+    """,
 )
 
 _INSERT_PACKET = """

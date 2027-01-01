@@ -182,11 +182,33 @@ def test_truncation_protocol_mismatch_and_unexpected_trailers(samples):
     unsupported_version = decode(frame(2001, b"\x01" + _facilities_payload(payload)[1:]))
     assert unsupported_version["error"] == "unsupported_facilities_version"
     assert decode(payload + b"junk")["error"] == "unexpected_frame_trailer"
+    assert decode(payload + bytes(7))["error"] == "unexpected_frame_trailer"
+    assert decode(payload + bytes(9))["error"] == "unexpected_frame_trailer"
     assert decode(frame(2001, _facilities_payload(payload) + b"\x00"))["error"] == "unexpected_cam_trailer"
     fcs = pack("<I", crc32(payload))
     result = decode(payload + fcs)
     assert result["state"] == "complete" and result["frame_length"] == len(payload)
     assert _index_tree(result["tree"])["fcs"]["value"] == fcs.hex()
+
+
+@pytest.mark.parametrize("kind", ["cam", "denm", "mapem", "spatem", "signed-digest"])
+def test_eight_byte_capture_trailer_keeps_the_bounded_message(samples, kind):
+    frame_bytes = samples[kind]
+    trailer = bytes(range(8))
+    original = decode(frame_bytes)
+    result = decode(frame_bytes + trailer)
+    assert (result["state"], result["error"]) == ("partial", "unrecognized_capture_trailer")
+    for key in ("message_type", "station_id", "security", "locations", "references"):
+        assert result[key] == original[key]
+    assert result["frame_length"] == len(frame_bytes)
+    assert _index_tree(result["tree"])["captureTrailer"]["value"] == trailer.hex()
+    assert decode(frame_bytes + trailer, include_tree=False) == {**result, "tree": []}
+
+
+def test_capture_trailer_does_not_mask_invalid_facilities(samples):
+    payload = _facilities_payload(samples["cam"])
+    result = decode(frame(2001, payload + b"\x00") + bytes(8))
+    assert (result["state"], result["error"]) == ("malformed", "unexpected_cam_trailer")
 
 
 def test_unknown_asn_extension_is_kept_as_partial(samples):

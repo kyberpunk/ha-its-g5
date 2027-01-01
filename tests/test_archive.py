@@ -7,6 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from custom_components.its_g5.archive import Archive, _MIGRATIONS
+from custom_components.its_g5.decoder import decode
+from custom_components.its_g5.exports import encode_pcap
+from tools.fixtures import fixtures
 
 
 class TestArchive(unittest.TestCase):
@@ -251,4 +254,31 @@ class TestArchive(unittest.TestCase):
         self.open_archive()
         self.assertEqual(self.archive.detail(packet_id)["payload"], self.record(10)["payload"])
         self.assertEqual(self.archive.map_points({})["items"], [])
-        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], len(_MIGRATIONS))
+
+    def test_capture_trailer_migration_requeues_only_matching_failures(self):
+        frame = next(payload for _, label, payload in fixtures() if label == "cam")
+        captured = frame + bytes(range(8))
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:3]):
+            self.path = Path(self.directory.name) / "before_capture_trailer.sqlite3"
+            self.open_archive()
+            packet_id, other_id = self.archive.insert_many((self.record(10, payload=captured), self.record(20)))
+            self.archive.save_decode(packet_id, {
+                "state": "malformed", "error": "unexpected_frame_trailer", "version": "1.0.0",
+            })
+            self.archive.save_decode(other_id, {"state": "malformed", "error": "truncated_mac", "version": "1.0.0"})
+            self.archive.close()
+
+        self.open_archive()
+        pending, = self.archive.pending()
+        self.assertEqual((pending["id"], pending["payload"]), (packet_id, captured))
+        self.assertTrue(self.archive.save_decode(packet_id, decode(pending["payload"], include_tree=False)))
+        recovered = self.archive.detail(packet_id)
+        self.assertEqual((recovered["payload"], recovered["received_us"]), (captured, 10))
+        self.assertEqual((recovered["state"], recovered["message_type"]), ("partial", "CAM"))
+        self.assertEqual(encode_pcap([recovered])[40:], frame)
+        self.assertEqual(self.archive.map_points({})["items"][0]["packet_id"], packet_id)
+        self.assertEqual(self.archive.detail(other_id)["error"], "truncated_mac")
+        self.archive.close()
+        self.open_archive()
+        self.assertEqual(self.archive.pending(), [])
