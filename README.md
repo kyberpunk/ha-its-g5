@@ -117,6 +117,8 @@ SPATEM rows in **Messages**, the packet drawer, and the packet inspector show co
 
 Select **Signal timeline** on a SPATEM map report to view the selected intersection's history, or use the same button on a grouped SPATEM row to see every intersection reported by that sender and receiver. Browse one minute at a time and select a point on the chart or use the **Read phases** slider to see the reported phase in each row. The chart uses MQTT reception times and leaves gaps once a phase has gone two seconds without a report.
 
+![SPATEM signal timeline showing one minute of reported phases for 15 signal groups at intersection 442](docs/screenshots/spatem-timeline.png)
+
 Expand the packet drawer to browse results while keeping the map available. It includes packets without usable positions, including unsupported messages and SPATEM packets for which the archive has no unambiguous earlier geometry. Select any packet to see its available protocol tree and download its original bytes or decoded JSON. PCAP is available for validated frames of a single link type and timestamps represent Home Assistant reception. Signed packets are labeled **Signed · unverified**.
 
 If packets appear in the drawer but the map area is empty, use **Fit points** to find positions outside the viewport. If the packets have no usable coordinates, you can still inspect them in the drawer.
