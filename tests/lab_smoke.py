@@ -274,8 +274,8 @@ async def exercise(http, token, owner, session, entry_id):
         assert await get_export(http, owner, [row["id"]], "raw") == raw
         samples[row["id"]] = raw
     malformed = next(row for row in rows if row["state"] == "malformed")
-    recovered = next(row for row in rows if row["error"] == "unrecognized_capture_trailer")
-    assert (recovered["state"], recovered["message_type"]) == ("partial", "CAM")
+    recovered = next(row for row in rows if row["message_type"] == "CAM" and row["error"] == "unrecognized_capture_trailer")
+    assert recovered["state"] == "partial"
     assert (await get_export(http, owner, [recovered["id"]], "pcap"))[40:] == original_cam
     cam = next(row for row in rows if row["message_type"] == "CAM")
     signed = [row for row in rows if row["security"] == "signed_unverified"]
@@ -311,7 +311,7 @@ async def exercise(http, token, owner, session, entry_id):
     extent = await owner.call("its_g5/map", filters=filters, mode="observations", extent_only=True, limit=1)
     assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
-    assert spatem["error"] == "unrecognized_capture_trailer", spatem
+    assert (spatem["state"], spatem["error"]) == ("partial", "unrecognized_capture_trailer"), spatem
     expected_signal = [{"intersection_id": 2501, "region": 3,
                         "groups": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
     assert spatem["signal_intersections"] == expected_signal, spatem
