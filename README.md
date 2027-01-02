@@ -105,7 +105,7 @@ The sidebar opens on **Map**. Set the period in the top toolbar and open **Filte
 
 - CAM markers use the reported station type, including bus, tram, passenger car, truck and special vehicle. A small arrow shows the reported heading. Reports with an unknown type use a generic dot or arrow. Live mobile reports fade after 30 seconds and leave the latest map after five minutes by default. Historical periods and observation queries keep their selected time ranges.
 - A radio mast marks a roadside unit and a warning triangle marks a DENM event. A junction marks MAPEM layout data and a traffic light marks SPATEM signal timing. A dashed marker outline indicates a position derived from earlier MAPEM.
-- At a shared position, a junction and traffic light appear together. Select the pair to open either report. A count badge shows additional co-located reports. Select a numbered cluster covering different positions to zoom in. **Related messages** opens matching station, intersection or DENM action history.
+- At a shared position, a junction and traffic light appear together. Overlapping CAM vehicles and nearby DENM warnings also appear side by side. Select the pair to open either report. A count badge shows additional co-located reports. Select a numbered cluster covering different positions to zoom in. **Related messages** opens matching station, intersection or DENM action history.
 
 For example, filter for **SPATEM**, choose **Fit points**, then select a traffic light. **Source MAPEM** opens the packet used to place the marker. Use **Messages** to browse the same period without the map, **Stations** for station identifiers, and **Settings** for receiver names, storage and notification rules.
 

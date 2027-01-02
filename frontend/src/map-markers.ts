@@ -7,6 +7,8 @@ import { t } from './strings';
 
 const CELL_SIZE = 54;
 const SIZE = 36;
+const TRAFFIC_PAIR_DISTANCE_M = 20;
+const TRAFFIC_PAIR_DISTANCE_PX = 28;
 const SYMBOLS = {
   station: 'M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z',
   heading: 'M12 3 6 19l6-3 6 3-6-16Z',
@@ -101,13 +103,37 @@ function coLocated(points: Observation[]): boolean {
   return points.every(point => point.latitude === first.latitude && (point.longitude - first.longitude) % 360 === 0);
 }
 
-export function pairedLabel(points: Observation[]): string | undefined {
+function isMobileCam(point: Observation): boolean {
+  return point.message_type === 'CAM' && Number(point.station_type) !== 15;
+}
+
+function isDenm(point: Observation): boolean {
+  return point.message_type === 'DENM' && point.role === 'event';
+}
+
+function trafficPair(points: Observation[]): { vehicle: Observation; event: Observation } | undefined {
+  const vehicle = points.find(isMobileCam);
+  const event = points.find(isDenm);
+  if (!vehicle || !event) return undefined;
+  const anchor = latLng(event.latitude, event.longitude);
+  if (coLocated(points) || points.every(point =>
+    (isMobileCam(point) || isDenm(point)) && anchor.distanceTo([point.latitude, point.longitude]) <= TRAFFIC_PAIR_DISTANCE_M)) {
+    return { vehicle, event };
+  }
+  return undefined;
+}
+
+function intersectionPairLabel(points: Observation[]): string | undefined {
   if (!points.some(point => point.message_type === 'MAPEM') || !points.some(point => point.message_type === 'SPATEM') ||
       !coLocated(points)) return undefined;
   const first = points[0];
   const shared = first.intersection_id != null && points.every(point =>
     first.region === point.region && first.intersection_id === point.intersection_id);
   return `${shared ? `Intersection ${first.intersection_id}` : 'Overlapping reports'} · MAPEM layout and SPATEM signals`;
+}
+
+export function pairedLabel(points: Observation[]): string | undefined {
+  return intersectionPairLabel(points) ?? (trafficPair(points) ? t('pairedTraffic') : undefined);
 }
 
 export function reportGlyph(point: Observation): HTMLElement {
@@ -133,6 +159,26 @@ function groups(map: LeafletMap, points: Observation[], clustered: boolean): Map
       group.y += y;
     } else bins.set(key, { points: [point], x, y });
   }
+  // The vehicle and the event may differ by a few metres. Pair the nearest
+  // overlapping vehicle with each event while leaving other vehicles separate.
+  const vehicles = [...bins].filter(([, group]) => group.points.every(isMobileCam));
+  for (const event of bins.values()) {
+    if (!event.points.every(isDenm)) continue;
+    let nearest: string | undefined;
+    let limit = TRAFFIC_PAIR_DISTANCE_PX;
+    for (const [key, vehicle] of vehicles) {
+      if (!bins.has(key)) continue;
+      const distance = Math.hypot(event.x / event.points.length - vehicle.x / vehicle.points.length,
+        event.y / event.points.length - vehicle.y / vehicle.points.length);
+      if (distance > limit || !trafficPair([...event.points, ...vehicle.points])) continue;
+      nearest = key;
+      limit = distance;
+    }
+    if (nearest != null) {
+      event.points.push(...bins.get(nearest)!.points);
+      bins.delete(nearest);
+    }
+  }
   return bins;
 }
 
@@ -147,10 +193,11 @@ export class TrafficMarkers {
     let transferFocus: Set<string> | undefined;
     const retained = new Set<string>();
     const selection = groups(this.map, points, clustered);
+    const center = this.map.getCenter().lng;
     for (const [key, { points, x, y }] of selection) {
       const keys = new Set(points.map(observationKey));
-      const location = coLocated(points)
-        ? latLng(points[0].latitude, closestLongitude(points[0].longitude, this.map.getCenter().lng))
+      const anchor = trafficPair(points)?.event ?? (coLocated(points) ? points[0] : undefined);
+      const location = anchor ? latLng(anchor.latitude, closestLongitude(anchor.longitude, center))
         : this.map.unproject([x / points.length, y / points.length]);
       const entry = this.markers.get(key) ?? this.add(key, keys, location);
       entry.points = points;
@@ -176,7 +223,7 @@ export class TrafficMarkers {
       const entry = this.markers.get(key);
       if (!entry) return;
       if (entry.points.length > 1 && this.map.getZoom() < this.map.getMaxZoom() &&
-        !coLocated(entry.points)) {
+        !coLocated(entry.points) && !trafficPair(entry.points)) {
         this.refine(entry.points);
       } else this.choose(entry.points);
     }, 'g5-marker');
@@ -198,13 +245,16 @@ export class TrafficMarkers {
     const mobile = cam != null || kind === 'station' || kind === 'heading';
     const name = kind === 'ivim' ? t('iviReference') : mobile ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
     const countLabel = clustered ? truncated ? 'loadedObservations' : 'cluster' : truncated ? 'loadedPositions' : 'positionCount';
-    const paired = pairedLabel(entry.points);
+    const junction = intersectionPairLabel(entry.points);
+    const traffic = junction ? undefined : trafficPair(entry.points);
+    const paired = junction ?? (traffic ? t('pairedTraffic') : undefined);
     const label = count > 1
       ? [paired, t(countLabel, { count })].filter(Boolean).join(' · ')
       : [name, kind === 'ivim' ? null : first.message_type ?? t('unknown'), messageLabel(first), first.receiver,
         first.derived ? t('derived') : null].filter(Boolean).join(' · ');
     const color = count === 1 ? trafficColor(first) : '';
-    const style = count > 1 ? `${paired ?? 'cluster'}/${count}/${truncated}`
+    const vehicleKind = traffic ? markerKind(traffic.vehicle) : undefined;
+    const style = count > 1 ? `${paired ?? 'cluster'}/${count}/${truncated}/${vehicleKind}/${traffic?.vehicle.heading}`
       : `${kind}/${color}/${first.heading}/${first.derived}`;
     entry.control.title = label;
     entry.control.setAttribute('aria-label', label);
@@ -226,8 +276,16 @@ export class TrafficMarkers {
     const badge = document.createElement('span');
     badge.className = 'marker-count';
     badge.textContent = `${count}${truncated ? '+' : ''}`;
+    const pairIcons = junction ? [markerIcon('mapem'), markerIcon('spatem')] : [];
+    if (traffic && vehicleKind) {
+      const vehicle = markerIcon(vehicleKind, traffic.vehicle.heading);
+      vehicle.dataset.trafficColor = 'cam';
+      const warning = markerIcon('event');
+      warning.dataset.trafficColor = 'denm';
+      pairIcons.push(vehicle, warning);
+    }
     const children: (Node | string)[] = paired
-      ? [markerIcon('mapem'), markerIcon('spatem'), ...(count > 2 || truncated ? [badge] : [])]
+      ? [...pairIcons, ...(count > 2 || truncated ? [badge] : [])]
       : [count > 1 ? badge.textContent : markerIcon(kind, first.heading)];
     if (count === 1 && cam && hasHeading(first.heading)) {
       const heading = document.createElement('span');

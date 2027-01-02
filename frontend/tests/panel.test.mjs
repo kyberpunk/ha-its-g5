@@ -824,7 +824,10 @@ test('friendly CAM and DENM reports share meaning across the drawer, map, messag
     await page.goto(`${url}?friendly&grid`);
     const busText = 'Bus · 23.4 km/h · E (81°)';
     await page.locator('.packet-drawer').getByText(`Latest report · ${busText}`, { exact: true }).waitFor();
-    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    const pair = page.getByRole('button', { name: 'Vehicle and road event · 2 positions', exact: true });
+    await pair.waitFor();
+    assert.deepEqual(await pair.locator('svg').evaluateAll(nodes => nodes.map(node => node.dataset.glyph)), ['bus', 'event']);
+    await pair.click();
     const sheet = page.locator('.pick');
     await sheet.getByText(busText, { exact: true }).waitFor();
     await sheet.getByText('Major roadworks', { exact: true }).waitFor();
@@ -1041,7 +1044,7 @@ test('full CAM trail pages the selected period and can be fitted or cleared', as
   await runBrowser(async (browser, url) => {
     const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
     await page.goto(url + '?friendly&grid');
-    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    await page.getByRole('button', { name: 'Vehicle and road event · 2 positions', exact: true }).click();
     const sheet = page.locator('.pick');
     const full = sheet.getByRole('button', { name: 'Show full CAM trail' });
     assert.equal(await full.count(), 1);
@@ -1067,7 +1070,7 @@ test('clearing a loading CAM trail discards its pending response', async () => {
   await runBrowser(async (browser, url) => {
     const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
     await page.goto(url + '?friendly&grid&delay-full-trail');
-    await page.getByRole('button', { name: '2 positions', exact: true }).click();
+    await page.getByRole('button', { name: 'Vehicle and road event · 2 positions', exact: true }).click();
     await page.locator('.pick').getByRole('button', { name: 'Show full CAM trail' }).click();
     await page.waitForFunction(() => window.requests.some(request => request.type === 'its_g5/cam_trail'));
     await page.getByRole('button', { name: 'Clear trail', exact: true }).click();
@@ -1285,6 +1288,69 @@ test('CAM map markers show reported vehicle types without losing heading or stal
     assert.equal(await marker(' · Tram · ').locator('.cam-marker-bearing').count(), 0);
     await bus.click();
     await page.locator('.pick').locator('svg[data-glyph="bus"]').waitFor();
+    await page.close();
+  });
+});
+
+test('packet drawer follows the mouse before release and keeps its snap states', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
+    await page.goto(url + '?grid');
+    const drawer = page.getByRole('region', { name: 'Packets' });
+    const grip = drawer.locator('.drawer-grip');
+    const initial = await drawer.boundingBox();
+    const handle = await grip.boundingBox();
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (const distance of [38, 84]) {
+      await page.mouse.move(x, y - distance);
+      const during = await drawer.boundingBox();
+      assert.ok(Math.abs(during.y - (initial.y - distance)) <= 1, JSON.stringify(during));
+      assert.equal(await drawer.getAttribute('data-size'), 'preview');
+    }
+    await page.mouse.up();
+    assert.equal(await drawer.getAttribute('data-size'), 'expanded');
+    assert.equal(await drawer.getAttribute('data-dragging'), null);
+    await page.goBack();
+    assert.ok(Math.abs((await drawer.boundingBox()).height - initial.height) <= 1);
+    await grip.press('ArrowDown');
+    assert.equal(await drawer.getAttribute('data-size'), 'collapsed');
+    await grip.press('ArrowUp');
+    assert.equal(await drawer.getAttribute('data-size'), 'preview');
+    await page.close();
+  });
+});
+
+test('packet drawer follows a finger and restores its height on touch cancellation', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+    await page.goto(url + '?grid');
+    const drawer = page.getByRole('region', { name: 'Packets' });
+    const handle = await drawer.locator('.drawer-grip').boundingBox();
+    const initial = await drawer.boundingBox();
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, distance) => session.send('Input.dispatchTouchEvent', {
+      type, touchPoints: distance == null ? [] : [{ x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 + distance }],
+    });
+    await touch('touchStart', 0);
+    for (const distance of [32, 63]) {
+      await touch('touchMove', distance);
+      await page.waitForFunction(target => {
+        const panel = document.querySelector('its-g5-panel');
+        const y = panel.shadowRoot.querySelector('.packet-drawer').getBoundingClientRect().y;
+        return Math.abs(y - target) <= 1;
+      }, initial.y + distance);
+      assert.equal(await drawer.getAttribute('data-size'), 'preview');
+    }
+    await touch('touchCancel');
+    assert.ok(Math.abs((await drawer.boundingBox()).height - initial.height) <= 1);
+    assert.equal(await drawer.getAttribute('data-dragging'), null);
+    await touch('touchStart', 0);
+    await touch('touchMove', 68);
+    await touch('touchEnd');
+    assert.equal(await drawer.getAttribute('data-size'), 'collapsed');
     await page.close();
   });
 });

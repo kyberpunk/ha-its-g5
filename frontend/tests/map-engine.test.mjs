@@ -305,3 +305,36 @@ test('co-located MAPEM and SPATEM keep an exact anchor and stable focus as compo
     await page.close();
   });
 });
+
+test('overlapping CAM and DENM markers show both glyphs and keep the DENM anchor', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    await page.goto(url);
+    const [base] = observations;
+    const event = { ...base, packet_id: 2, message_type: 'DENM', role: 'event', marker_key: 'hazard' };
+    const vehicle = { ...base, station_type: 10, latitude: base.latitude + 0.00008 };
+    const push = (points, clustered = false) => page.evaluate(([points, clustered]) =>
+      engine.update(points, clustered, false), [points, clustered]);
+    await page.evaluate(({ latitude, longitude }) => engine.mapView.setView([latitude, longitude], 17), event);
+    await push([event]);
+    const warning = page.locator('.g5-marker[data-kind=event]');
+    await warning.waitFor();
+    const anchor = await warning.locator('..').evaluate(node => node.style.transform);
+    await warning.focus();
+    await push([vehicle, event]);
+    const pair = page.getByRole('button', { name: 'Vehicle and road event · 2 positions' });
+    assert.deepEqual(await pair.locator('svg').evaluateAll(nodes => nodes.map(node => [node.dataset.glyph, node.dataset.trafficColor])),
+      [['special-vehicle', 'cam'], ['event', 'denm']]);
+    assert.equal(await pair.locator('..').evaluate(node => node.style.transform), anchor);
+    assert.ok(await pair.evaluate(node => node.getRootNode().activeElement === node));
+    await pair.press('Space');
+    assert.deepEqual(await page.evaluate(() => stats.choices[0].sort()), [1, 2]);
+    await push([vehicle, event], true);
+    await page.getByRole('button', { name: /Vehicle and road event · 2 observations/ }).waitFor();
+    await push([{ ...vehicle, latitude: base.latitude + 0.0005 }, event]);
+    assert.equal(await page.locator('.g5-marker[data-kind=paired]').count(), 0);
+    assert.equal(await page.locator('.g5-marker[data-kind=event]').count(), 1);
+    assert.equal(await page.locator('.g5-marker[data-kind=special-vehicle]').count(), 1);
+    await page.close();
+  });
+});

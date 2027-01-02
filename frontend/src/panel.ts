@@ -50,6 +50,7 @@ class ItsG5Panel extends HTMLElement {
   private readonly trailLegend = element('p', { className: 'trail-legend', text: t('camTrailsLegend') });
   private readonly mapFeedback = element('div', { className: 'map-feedback' });
   private readonly packetDrawer = element('section', { className: 'packet-drawer' });
+  private readonly drawerGrip = element('div', { className: 'drawer-grip' });
   private readonly drawerHeading = element('h2', { text: t('count') });
   private readonly drawerBody = element('div', { className: 'drawer-body' });
   private readonly drawerActions = element('div', { className: 'drawer-actions toolbar' });
@@ -434,20 +435,53 @@ class ItsG5Panel extends HTMLElement {
     this.drawerCollapse.title = t('drawerCollapse');
     this.drawerExpand.title = t('drawerExpand');
     for (const control of [this.drawerCollapse, this.drawerExpand]) control.setAttribute('aria-controls', this.drawerBody.id);
-    const grip = element('div', { className: 'drawer-grip' });
-    grip.setAttribute('aria-hidden', 'true');
-    let start: number | undefined;
+    const grip = this.drawerGrip;
+    grip.tabIndex = 0;
+    grip.setAttribute('role', 'separator');
+    grip.setAttribute('aria-label', t('drawerResize'));
+    grip.setAttribute('aria-controls', this.drawerBody.id);
+    grip.setAttribute('aria-orientation', 'horizontal');
+    grip.setAttribute('aria-valuemin', '0');
+    grip.setAttribute('aria-valuemax', String(DRAWER_SIZES.length - 1));
+    grip.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.resizeDrawer(event.key === 'ArrowUp' ? 1 : -1);
+      grip.focus({ preventScroll: true });
+    });
+    const head = element('div', { className: 'drawer-head' }, this.drawerHeading,
+      element('div', { className: 'drawer-buttons' }, this.drawerCollapse, this.drawerExpand));
+    let drag: { pointer: number; y: number; height: number; size: number; minimum: string } | undefined;
     grip.addEventListener('pointerdown', event => {
-      start = event.clientY;
+      if (!event.isPrimary || event.button !== 0 || drag) return;
+      const minimum = this.drawerSize === 2 ? 'var(--drawer-preview-height)'
+        : `${this.packetDrawer.clientTop + grip.offsetHeight + head.offsetHeight}px`;
+      drag = { pointer: event.pointerId, y: event.clientY, height: this.packetDrawer.getBoundingClientRect().height,
+        size: this.drawerSize, minimum };
       grip.setPointerCapture(event.pointerId);
     });
-    grip.addEventListener('pointerup', event => {
-      if (start != null && Math.abs(start - event.clientY) > 24) this.resizeDrawer(start > event.clientY ? 1 : -1);
-      start = undefined;
+    grip.addEventListener('pointermove', event => {
+      if (drag?.pointer !== event.pointerId || drag.size !== this.drawerSize) return;
+      const height = drag.height + drag.y - event.clientY;
+      this.packetDrawer.dataset.dragging = '';
+      this.packetDrawer.style.setProperty('--drawer-drag-height', `clamp(${drag.minimum}, ${height}px, var(--drawer-drag-limit))`);
+      if (drag.size === 0) this.drawerBody.hidden = height <= drag.height;
     });
-    grip.addEventListener('pointercancel', () => { start = undefined; });
-    this.packetDrawer.append(grip, element('div', { className: 'drawer-head' }, this.drawerHeading,
-      element('div', { className: 'drawer-buttons' }, this.drawerCollapse, this.drawerExpand)), this.drawerActions, this.drawerBody);
+    const finishDrag = (event: PointerEvent, commit: boolean) => {
+      if (drag?.pointer !== event.pointerId) return;
+      const { size, y } = drag;
+      drag = undefined;
+      delete this.packetDrawer.dataset.dragging;
+      this.packetDrawer.style.removeProperty('--drawer-drag-height');
+      this.updateDrawer();
+      const distance = y - event.clientY;
+      if (commit && size === this.drawerSize && Math.abs(distance) > 24) this.resizeDrawer(Math.sign(distance));
+    };
+    grip.addEventListener('pointerup', event => finishDrag(event, true));
+    grip.addEventListener('pointercancel', event => finishDrag(event, false));
+    grip.addEventListener('lostpointercapture', event => finishDrag(event, false));
+    this.packetDrawer.append(grip, head, this.drawerActions, this.drawerBody);
     this.mapWorkspace.append(this.mapCanvas, this.packetDrawer);
     const heading = element('h2', { text: t('filter') });
     heading.id = 'map-filter-title';
@@ -521,9 +555,15 @@ class ItsG5Panel extends HTMLElement {
   }
 
   private updateDrawer(): void {
-    this.packetDrawer.dataset.size = DRAWER_SIZES[this.drawerSize];
-    this.drawerBody.hidden = this.drawerSize === 0;
+    const size = DRAWER_SIZES[this.drawerSize];
+    if (this.packetDrawer.dataset.size !== size) {
+      delete this.packetDrawer.dataset.dragging;
+      this.packetDrawer.style.removeProperty('--drawer-drag-height');
+      this.packetDrawer.dataset.size = size;
+    }
+    if (!this.packetDrawer.hasAttribute('data-dragging')) this.drawerBody.hidden = this.drawerSize === 0;
     this.drawerActions.hidden = this.drawerSize !== 2;
+    this.drawerGrip.setAttribute('aria-valuenow', String(this.drawerSize));
     this.drawerCollapse.disabled = this.drawerSize === 0;
     this.drawerExpand.disabled = this.drawerSize === 2;
     this.drawerExpand.setAttribute('aria-expanded', String(this.drawerSize !== 0));
