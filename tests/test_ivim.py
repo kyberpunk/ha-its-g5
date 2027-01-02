@@ -128,6 +128,43 @@ def test_ivim_iso_speed_attributes(nature, serial, fields, expected):
     assert sign["speed_attributes"][0]["unit"] == "mph"
 
 
+def _conditional_ivim():
+    from tools.fixtures import ivim_value
+
+    value = ivim_value()
+    sign = value["ivi"]["optional"][1][1][0]["roadSignCodes"][0]["code"][1]
+    sign["validity"] = [{"hourMinutes": {
+        "timeRangeStartTime": {"hours": 8, "mins": 0},
+        "timeRangeEndTime": {"hours": 17, "mins": 0},
+    }}]
+    return value
+
+
+def test_vienna_sign_validity_marks_speed_limit_as_conditional():
+    summary, detail = _interpret(_conditional_ivim())
+    assert summary["item"]["conditions"] is True
+    sign, = detail["containers"][1]["parts"][0]["signs"]
+    assert sign["conditions"] is True
+    assert sign["code"]["validity"][0]["hourMinutes"]["timeRangeStartTime"]["hours"] == 8
+
+
+def test_custom_catalogue_keeps_speed_attributes_without_assigning_sign_meaning():
+    from tools.fixtures import ivim_value
+
+    value = ivim_value()
+    entry = value["ivi"]["optional"][1][1][0]["roadSignCodes"][0]
+    entry["code"] = ("anyCatalogue", {
+        "owner": value["ivi"]["mandatory"]["serviceProviderId"],
+        "version": 1, "pictogramCode": 14,
+        "attributes": [("spe", {"unit": 1, "speedLimitMin": 40, "speedLimitMax": 65})],
+    })
+    summary, detail = _interpret(value)
+    assert summary["item"]["category"] == "text"
+    sign, = detail["containers"][1]["parts"][0]["signs"]
+    assert sign["category"] == "sign"
+    assert sign["speed_attributes"] == [{"unit_code": 1, "unit": "mph", "minimum": 40, "maximum": 65}]
+
+
 def test_ivim_invalid_positions_times_and_unknown_containers():
     from custom_components.its_g5.decoder import _position
     from custom_components.its_g5.ivim import project_ivim
@@ -151,6 +188,29 @@ def _archive_row(archive, raw, receive, receiver="front"):
     row = {"payload": raw, "receiver": receiver, "received_us": receive, "topic": f"its/{receiver}/packet"}
     packet, = archive.insert_many([row])
     return packet
+
+
+def test_upgrade_refreshes_existing_ivim_conditions(tmp_path, monkeypatch):
+    from custom_components.its_g5 import archive as module
+
+    path = tmp_path / "archive.sqlite3"
+    raw = ivim_frame(_conditional_ivim()) + bytes(8)
+    with monkeypatch.context() as old:
+        old.setattr(module, "_MIGRATIONS", module._MIGRATIONS[:9])
+        db = module.Archive(path)
+        packet = _archive_row(db, raw, 10)
+        old_result = decode(raw, include_tree=False)
+        old_result["version"] = "1.0.6"
+        old_result["references"][0]["item"]["conditions"] = False
+        db.save_decode(packet, old_result)
+        db.close()
+    db = module.Archive(path)
+    row, = db.pending()
+    assert (row["id"], row["payload"], row["received_us"]) == (packet, raw, 10)
+    db.save_decode(packet, decode(row["payload"], include_tree=False))
+    assert db.pending() == []
+    assert db.query({"message_type": "IVIM"})["items"][0]["ivim"]["item"]["conditions"] is True
+    db.close()
 
 
 @pytest.mark.parametrize("old_schema", [5, 8])
@@ -265,4 +325,30 @@ def test_ivim_latest_ranks_by_report_identity_before_location_and_bounds(tmp_pat
     db.save_decode(packet, decode(terminated, include_tree=False))
     latest = db.map_points(front_only)
     assert latest["items"] == [] and latest["has_positions"] and not latest["has_locations"]
+    db.close()
+
+
+@pytest.mark.parametrize("termination", [2, 3])
+def test_ivim_latest_respects_termination_with_an_earlier_untimed_report(tmp_path, termination):
+    from custom_components.its_g5.archive import Archive
+
+    db = Archive(tmp_path / "archive.sqlite3")
+
+    def report(received, timestamp, status=0):
+        raw = ivim_frame(timestamp=timestamp, status=status)
+        packet = _archive_row(db, raw, received)
+        db.save_decode(packet, decode(raw, include_tree=False))
+        return packet
+
+    first = report(10, None)
+    assert [point["packet_id"] for point in db.map_points({})["items"]] == [first]
+    report(20, 200, termination)
+    report(30, 200)
+    report(40, 100)
+    assert db.map_points({})["items"] == []
+    assert db.map_points({}, mode="observations")["total"] == 3
+    updated = report(50, 300, 1)
+    assert [point["packet_id"] for point in db.map_points({})["items"]] == [updated]
+    untimed_update = report(60, None, 1)
+    assert [point["packet_id"] for point in db.map_points({})["items"]] == [untimed_update]
     db.close()

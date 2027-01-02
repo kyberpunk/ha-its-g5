@@ -10,7 +10,7 @@ from .decoder_fields import field, group, has_unknown, project
 from .ivim import project_ivim
 from .mapem import intersections as mapem_intersections
 
-DECODER_VERSION = "1.0.6"
+DECODER_VERSION = "1.0.7"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)

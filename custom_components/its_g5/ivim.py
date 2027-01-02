@@ -43,6 +43,7 @@ def _sign(entry, full):
     speeds = []
     conditions = False
     if catalogue == "viennaConvention":
+        conditions = bool(value.get("validity"))
         # Vienna Convention annex 1 sections C and D. Option 0 has no suffix.
         code = (value["roadSignClass"], value["roadSignCode"], value["vcOption"])
         unit = _SPEED_UNITS.get(value.get("unit"))
@@ -51,14 +52,15 @@ def _sign(entry, full):
             interpreted = {"category": "speed", bound: value["value"], "unit": unit}
         elif code in ((2, 17, 2), (3, 8, 0)):
             interpreted = {"category": "end_speed"}
-    elif catalogue == "iso14823":
+    elif catalogue in ("iso14823", "anyCatalogue"):
+        attributes = value.get("attributes", ())
+        conditions = any(choice != "spe" for choice, _ in attributes)
+        speeds = [_speed_fields(attribute) for choice, attribute in attributes if choice == "spe"]
+    if catalogue == "iso14823":
         pictogram = value["pictogramCode"]
         category = pictogram["pictogramCategoryCode"]
         regulatory = pictogram["serviceCategoryCode"] == ("trafficSignPictogram", "regulatory")
         code = (category["nature"], category["serialNumber"])
-        attributes = value.get("attributes", ())
-        conditions = any(choice != "spe" for choice, _ in attributes)
-        speeds = [_speed_fields(attribute) for choice, attribute in attributes if choice == "spe"]
         limits = {
             (speed.get("minimum"), speed.get("maximum"), speed.get("unit")) for speed in speeds
         }

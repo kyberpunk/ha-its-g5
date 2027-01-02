@@ -678,12 +678,12 @@ async def exercise_ivim(http, owner, session):
 def stage_old_ivim():
     """Make the two disposable lab captures look as they did before IVIM support."""
     sys.path.insert(0, "/lab")
-    from custom_components.its_g5.archive import Archive, _V8_DECODE_REFRESH
+    from custom_components.its_g5.archive import Archive, _MIGRATIONS, _V8_DECODE_REFRESH
 
     session = json.loads(SESSION.read_text())
     db = Archive(Path("/config/its_g5/archive.sqlite3"))
     try:
-        assert db._db.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert db._db.execute("PRAGMA user_version").fetchone()[0] == len(_MIGRATIONS)
         for sample in session["restart_ivim"]:
             row = db.detail(sample["id"])
             assert row["payload"].hex() == sample["raw_hex"]

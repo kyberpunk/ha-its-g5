@@ -46,10 +46,16 @@ _V8_DECODE_REFRESH = f"""
     )
 """
 
-_NEEDS_DECODE_REFRESH = f"""
+_V9_DECODE_REFRESH = f"""
     ({_V8_DECODE_REFRESH}) OR (
         version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5')
         AND state = 'unsupported' AND error = 'unsupported_btp_port'
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V9_DECODE_REFRESH}) OR (
+        version = '1.0.6' AND message_type = 'IVIM' AND state IN ('complete', 'partial')
     )
 """
 
@@ -198,6 +204,10 @@ _MIGRATIONS = (
     """,
     f"""
     DROP INDEX packets_decode_refresh;
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V9_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
@@ -255,8 +265,8 @@ def _unpack_signals(rows):
     return rows
 
 
-# Use a common clock across each series. Mixing reported time and receipt time
-# in a pairwise comparison would allow cycles when a report omits its timestamp.
+# Resolve timestamped reports by their reported time first. When a report
+# lacks a timestamp, compare its receipt time to the timestamped winner.
 _MAP_IVIM_LATEST = """
     ivi_reports AS (
         SELECT p.id, p.received_us,
@@ -266,17 +276,19 @@ _MAP_IVIM_LATEST = """
                 r.fields ->> '$.ivi_id') AS ivi_key
         FROM filtered p JOIN packet_references r ON r.packet_id = p.id AND r.kind = 'ivim'
         WHERE p.message_type = 'IVIM'
-    ), ivi_times AS (
-        SELECT *, count(reported) OVER (PARTITION BY ivi_key) = count(*) OVER (PARTITION BY ivi_key)
-            AS comparable
+    ), ivi_by_clock AS (
+        SELECT *, row_number() OVER (
+            PARTITION BY ivi_key, reported IS NOT NULL
+            ORDER BY reported DESC, CASE WHEN reported IS NOT NULL THEN terminated END DESC,
+                received_us DESC, id DESC
+        ) AS clock_rank
         FROM ivi_reports
     ), ivi_ranked AS (
         SELECT *, row_number() OVER (
             PARTITION BY ivi_key
-            ORDER BY CASE WHEN comparable THEN reported END DESC,
-                CASE WHEN comparable THEN terminated END DESC, received_us DESC, id DESC
+            ORDER BY received_us DESC, id DESC
         ) AS ivi_rank
-        FROM ivi_times
+        FROM ivi_by_clock WHERE clock_rank = 1
     )
 """
 

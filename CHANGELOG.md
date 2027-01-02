@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Decode IVIM reports and show sender-reported signs, restrictions and text in Explorer. Filter IVIM in the map, archive and notification rules, and reprocess retained unsupported-port captures after upgrading.
+- Keep IVIM cancellations and negations ahead of repeats with the same reported timestamp. Flag scheduled speed limits and show explicit speed attributes from custom sign catalogues in packet details.
 
 - Show a mobile CAM sender’s full recorded trail for the selected period, with controls to fit or clear it.
 
