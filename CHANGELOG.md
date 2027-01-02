@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explore recorded SPATEM predictions by signal group, including reported change windows, likely times, and explicitly timed future green phases. Step between archived reports in Intersection Explorer and return to the exact original packet.
+- Index predictions for retained SPATEM packets in background batches while preserving the original captures and reception times.
+
 - Decode IVIM reports and show sender-reported signs, restrictions and text in Explorer. Filter IVIM in the map, archive and notification rules, and reprocess retained unsupported-port captures after upgrading.
 - Keep IVIM cancellations and negations ahead of repeats with the same reported timestamp. Flag scheduled speed limits and show explicit speed attributes from custom sign catalogues in packet details.
 

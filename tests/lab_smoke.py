@@ -335,8 +335,10 @@ async def exercise(http, token, owner, session, entry_id):
     assert extent["items"] == [] and extent["total"] == observations["total"] and extent["extent"], extent
     spatem = next(row for row in rows if row["message_type"] == "SPATEM")
     assert (spatem["state"], spatem["error"]) == ("partial", "unrecognized_capture_trailer"), spatem
-    expected_signal = [{"intersection_id": 2501, "region": 3, "index": 0,
-                        "groups": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
+    expected_signal = [{"intersection_id": 2501, "region": 3, "index": 0, "revision": 4,
+                        "clock": {"status": [0, 16]},
+                        "groups": [{"group": 1, "phase": "protected-Movement-Allowed",
+                                    "timing": {"reason": "missing_clock"}}]}]
     assert spatem["signal_intersections"] == expected_signal, spatem
     assert next(point for point in observations["items"] if point["packet_id"] == spatem["id"])["signal_intersections"] == expected_signal
     mapem = next(row for row in rows if row["message_type"] == "MAPEM")
@@ -636,6 +638,42 @@ async def exercise_replay(owner):
     print("MQTT replay passed both entry directions, historical revision matching and stable pagination.")
 
 
+async def exercise_predictions(http, owner, session):
+    from tools.fixtures import _mapem, frame, timed_spatem
+
+    receiver = f"prediction-{secrets.token_hex(4)}"
+    topic = LAB_TOPIC.replace("+", receiver)
+    frames = [frame(2003, _mapem()), frame(2004, timed_spatem()),
+              frame(2004, timed_spatem(millisecond=11_000)), frame(2004, timed_spatem(with_timing=False))]
+    await asyncio.to_thread(publish, [(topic, payload, False) for payload in frames[:3]])
+    await asyncio.sleep(2.2)
+    await asyncio.to_thread(publish, [(topic, frames[-1], False)])
+    filters = {"receiver": receiver, "message_type": "SPATEM"}
+    page = await eventually(lambda: owner.call("its_g5/list", filters=filters),
+                            lambda result: len(result["items"]) == 3 and all(row["state"] == "complete" for row in result["items"]))
+    missing, revised, original = page["items"]
+    assert missing["received_us"] - revised["received_us"] >= 2_000_000
+    start, end = original["received_us"], missing["received_us"] + 1
+    window = {"packet_id": original["id"], "index": 0, "start_us": start, "end_us": end}
+    history = await owner.call("its_g5/intersection_signals", **window)
+    assert all(report.get("source") for report in history["items"]), history
+    assert [report["groups"][0]["timing"] for report in history["items"]] == [
+        {"earliest_ms": 9000, "latest_ms": 15000, "likely_ms": 12000},
+        {"earliest_ms": 8000, "latest_ms": 14000, "likely_ms": 11000},
+        {"reason": "missing_timing"},
+    ]
+    step = await owner.call("its_g5/intersection_signals", **window, direction="next",
+                            cursor=[revised["received_us"], revised["id"]])
+    assert step["adjacent"]["packet_id"] == missing["id"]
+    details = await owner.call("its_g5/detail", packet_id=original["id"])
+    assert details["signal_details"]["0"][0]["events"][0]["marks"]["confidence"] == 5
+    assert await get_export(http, owner, [original["id"]], "raw") == frames[1]
+    session["restart_spatem"] = {"id": original["id"], "receiver": receiver, "received_us": start,
+                                 "revised": revised["id"], "missing": missing["id"], "raw_hex": frames[1].hex()}
+    SESSION.write_text(json.dumps(session))
+    print("Recorded SPATEM predictions passed MQTT, archive, pagination direction, and original-byte export.")
+
+
 async def exercise_ivim(http, owner, session):
     from tools.fixtures import ivim_frame
 
@@ -676,7 +714,7 @@ async def exercise_ivim(http, owner, session):
 
 
 def stage_old_ivim():
-    """Make the two disposable lab captures look as they did before IVIM support."""
+    """Stage old decoder results on disposable IVIM and SPATEM captures."""
     sys.path.insert(0, "/lab")
     from custom_components.its_g5.archive import Archive, _MIGRATIONS, _V8_DECODE_REFRESH
 
@@ -689,6 +727,12 @@ def stage_old_ivim():
             assert row["payload"].hex() == sample["raw_hex"]
             db.save_decode(row["id"], {"version": "1.0.5", "state": "unsupported",
                                       "error": "unsupported_btp_port", "security": "unsigned"})
+        spat = db.detail(session["restart_spatem"]["id"])
+        old = {**spat, "version": "1.0.7"}
+        reference, = old["references"]
+        del reference["signal_clock"]
+        reference["signal_states"] = [{"group": state["group"], "phase": state["phase"]} for state in reference["signal_states"]]
+        db.save_decode(spat["id"], old)
         with db._db:
             db._db.execute("DROP INDEX packets_decode_refresh")
             db._db.execute(f"CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V8_DECODE_REFRESH}")
@@ -808,7 +852,16 @@ async def restart_check(http, owner):
     rule, = status["settings"]["notify_rules"]
     assert rule["enabled"] and rule["message_types"] == ["IVIM"]
     await owner.call("its_g5/configure", settings={"notify_rules": []})
-    print("Schema-8 IVIM captures were reprocessed after Home Assistant restart with their original bytes and IDs.")
+    spat = session["restart_spatem"]
+    restored_spat = await eventually(
+        lambda: owner.call("its_g5/list", filters={"receiver": spat["receiver"], "message_type": "SPATEM"}),
+        lambda result: len(result["items"]) == 3 and result["items"][-1]["version"] == "1.0.8",
+    )
+    original = restored_spat["items"][-1]
+    assert original["id"] == spat["id"] and original["received_us"] == spat["received_us"]
+    assert original["signal_intersections"][0]["groups"][0]["timing"]["likely_ms"] == 12000
+    assert await get_export(http, owner, [original["id"]], "raw") == bytes.fromhex(spat["raw_hex"])
+    print("Retained IVIM and SPATEM captures were reprocessed after Home Assistant restart with original bytes and IDs.")
 
 
 async def main():
@@ -839,6 +892,7 @@ async def main():
                 await exercise_ivim(http, owner, session)
                 await exercise_trails(owner)
                 await exercise_replay(owner)
+                await exercise_predictions(http, owner, session)
                 await exercise_native(http, token, owner, session, entry_id)
         await owner.close()
 

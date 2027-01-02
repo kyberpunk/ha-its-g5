@@ -165,9 +165,11 @@ async def _inspected_row(runtime, row):
     packet = _public_row(row, {**result, "locations": [*result.get("locations", []), *derived]})
     packet["signal_intersections"] = [
         {"intersection_id": report["intersection_id"], "region": report.get("region"),
-         "index": index, "groups": report["signal_states"]}
+         "index": index, "revision": report["revision"], "groups": report["signal_states"],
+         "clock": report["signal_clock"]}
         for index, report in enumerate(packet["references"]) if report["kind"] == "intersection" and report.get("signal_states")
     ]
+    packet["signal_details"] = result.get("signal_details", {})
     return packet
 
 
@@ -192,6 +194,13 @@ async def _intersection_layout(runtime, connection, msg):
 
 
 async def _intersection_signals(runtime, connection, msg):
+    if direction := msg.get("direction"):
+        if "cursor" not in msg:
+            raise ValueError("Report navigation requires a recording cursor.")
+        return {"adjacent": await runtime.db(
+            "adjacent_signal", msg["packet_id"], msg["index"], msg["start_us"], msg["end_us"],
+            msg.get("sender"), msg["cursor"], direction,
+        )}
     return await runtime.db(
         "intersection_signals", msg["packet_id"], msg["index"], msg["start_us"], msg["end_us"],
         msg.get("sender"), msg["limit"], msg.get("cursor"), msg.get("since_us"),
@@ -406,6 +415,7 @@ def register(hass):
             probatio.Optional("limit", default=500): probatio.All(int, probatio.Range(min=1, max=500)),
             probatio.Optional("cursor"): probatio.ExactSequence((_TIME, _ID)),
             probatio.Optional("since_us"): _TIME,
+            probatio.Optional("direction"): probatio.In({"previous", "next"}),
         }, _intersection_signals),
         "status": ({}, _status),
         "download": ({

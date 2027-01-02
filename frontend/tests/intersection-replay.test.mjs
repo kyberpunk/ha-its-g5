@@ -24,3 +24,18 @@ test('replay honors packet ties, expires on the exact microsecond and stops at l
   assert.deepEqual([...signalAt(samples, 13_000_000).groups], [[2, 'green']]);
   assert.equal(signalAt(samples, 15_000_000).groups.size, 0);
 });
+
+test('forecast lookup snapshots one report without carrying groups forward', async () => {
+  const { predictionAt } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
+  const first = { packet_id: '9007199254740993', received_us: 10_000_000, groups: [{ group: 7 }] };
+  const tied = { packet_id: '9007199254740994', received_us: 10_000_000, groups: [{ group: 1 }] };
+  const revised = { packet_id: '9007199254740995', received_us: 11_000_000, groups: [] };
+  const reports = [first, tied, revised];
+  assert.equal(predictionAt(reports, first.received_us, first.packet_id), first);
+  assert.equal(predictionAt(reports, first.received_us), tied);
+  assert.equal(predictionAt(reports, 10_999_999), tied);
+  assert.equal(predictionAt(reports, 11_000_000), revised);
+  assert.equal(predictionAt(reports, 12_999_999), revised);
+  assert.equal(predictionAt(reports, 13_000_000), undefined);
+  assert.equal(predictionAt(reports, 9_999_999), undefined);
+});

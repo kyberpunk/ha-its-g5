@@ -1,16 +1,22 @@
-import { Cursor, Filters, Id, IntersectionLayout, LaneConnection, LayoutReport, LayoutSource, Settings, SignalReport, SignalWindow } from './contracts';
+import { Cursor, Filters, Id, IntersectionLayout, LaneConnection, LayoutReport, LayoutSource, Settings, SignalIntersection, SignalReport, SignalWindow } from './contracts';
 import { button, element, input, labeled, select } from './dom';
 import { errorText } from './format';
 import { groupName, junctionName, laneName, laneNotes, layoutFacts, targetName } from './intersection-layout';
-import { HOLD_US, signalAt, WINDOW_US } from './intersection-replay';
+import { HOLD_US, predictionAt, signalAt, throughCursor, WINDOW_US } from './intersection-replay';
 import { TrafficMap } from './map';
 import { AuthenticatedTile } from './map-tiles';
 import { signalPhase } from './signal-groups';
+import { PredictionReport, SignalPredictions } from './signal-predictions';
+import { t } from './strings';
 import { phaseSegments, Sample } from './signal-timeline';
 
 const PAGE_LIMIT = 500;
 const REPLAY_CAP = 5000;
-type Selection = { type: 'lane' | 'movement' | 'group'; id: number | LaneConnection };
+const MAX_PACKET_ID = '9223372036854775807';
+type Direction = 'previous' | 'next';
+type Selection = { type: 'group'; id: number }
+  | { type: 'lane'; id: number; layoutKey?: string }
+  | { type: 'movement'; id: LaneConnection; layoutKey?: string };
 export interface IntersectionAnchor {
   packetId: Id;
   index: number;
@@ -20,6 +26,8 @@ export interface IntersectionAnchor {
   cursor?: number;
   group?: number;
   name?: string;
+  station?: number | null;
+  snapshot?: SignalIntersection;
 }
 
 export class IntersectionExplorer {
@@ -35,6 +43,11 @@ export class IntersectionExplorer {
   private readonly readout = element('p', { className: 'junction-time' });
   private readonly source = element('p', { className: 'form-note' });
   private readonly signals = element('div', { className: 'junction-signals' });
+  private readonly forecast = new SignalPredictions();
+  private readonly previousReport = button(t('signalPreviousReport'), () => void this.stepReport('previous'));
+  private readonly nextReport = button(t('signalNextReport'), () => void this.stepReport('next'));
+  private readonly stepNote = element('p', { className: 'form-note' });
+  private readonly reportControls = element('div', {}, element('div', { className: 'toolbar' }, this.previousReport, this.nextReport), this.stepNote);
   private readonly groups = select([]);
   private readonly sender = select([]);
   private readonly senderField = labeled('SPATEM sender', this.sender);
@@ -75,11 +88,17 @@ export class IntersectionExplorer {
   private phaseKey = '';
   private drawEpoch = '';
   private truncated = false;
+  private lastContiguous?: SignalReport;
   private fit = true;
+  private navigation = 0;
+  private seeking = false;
+  private exhausted = new Set<Direction>();
+  private originalSnapshot?: PredictionReport;
 
   constructor(close: () => void, fetchTile: AuthenticatedTile,
     private readonly requestLayout: (id: Id, index: number) => Promise<LayoutReport>,
     private readonly requestSignals: (filters: Record<string, unknown>) => Promise<SignalWindow>,
+    private readonly requestAdjacent: (filters: Record<string, unknown>) => Promise<{ adjacent: Pick<SignalReport, 'packet_id' | 'received_us'> | null }>,
     private readonly formatTime: (value: number) => string,
     private readonly locale: () => string | undefined,
     private readonly accessFailed: () => void) {
@@ -98,6 +117,7 @@ export class IntersectionExplorer {
     const map = element('section', { className: 'junction-views' }, views, this.map.root, this.diagram,
       element('p', { className: 'form-note', text: 'Lane centerlines use reported coordinates. Curved links illustrate the reported connections.' }));
     this.error.setAttribute('role', 'status');
+    this.stepNote.setAttribute('role', 'status');
     this.dialog.append(element('div', { className: 'inspector-head' }, element('div', {}, this.title, this.heading), dismiss),
       element('div', { className: 'junction-body' }, this.error, this.facts,
         element('div', { className: 'junction-workspace' }, map, laneDisclosure),
@@ -105,8 +125,9 @@ export class IntersectionExplorer {
           element('p', { className: 'form-note', text: 'Times are MQTT receptions. A reported phase expires after two seconds or when the layout or source changes.' }),
           this.senderField, this.source,
           element('div', { className: 'toolbar' }, this.earlier, this.later, this.play, labeled('Speed', this.speed), this.liveButton,
-            button('Original report', () => this.original())),
-          this.readout, labeled('Replay cursor', this.scrub), this.trackLabel, this.phaseTrack, this.signals)));
+            button(t('signalOriginalReport'), () => this.original())),
+          this.readout, this.reportControls, labeled('Replay cursor', this.scrub),
+          this.trackLabel, this.phaseTrack, this.signals, this.forecast.root)));
     this.phaseTrack.setAttribute('aria-hidden', 'true');
     this.phaseTrack.addEventListener('click', event => {
       const rect = this.phaseTrack.getBoundingClientRect();
@@ -114,6 +135,7 @@ export class IntersectionExplorer {
     });
     this.scrub.addEventListener('input', () => this.scrubTo(Math.min(this.windowEnd - 1, this.windowStart + this.scrub.valueAsNumber * 1000)));
     this.sender.addEventListener('change', () => {
+      this.resetNavigation();
       this.station = this.sender.value ? Number(this.sender.value) : undefined;
       void this.load();
     });
@@ -126,6 +148,9 @@ export class IntersectionExplorer {
     const insideScope = anchor.received >= (anchor.scope.start_us ?? 0) && anchor.received < (anchor.scope.end_us ?? Infinity);
     this.anchor = insideScope ? anchor : { ...anchor, scope: {} };
     this.station = undefined;
+    this.originalSnapshot = anchor.snapshot ? {
+      packet_id: anchor.packetId, received_us: anchor.received, clock: anchor.snapshot.clock, groups: anchor.snapshot.groups,
+    } : undefined;
     this.heading.textContent = anchor.name ?? '';
     this.error.textContent = '';
     this.selection = anchor.group == null ? undefined : { type: 'group', id: anchor.group };
@@ -133,7 +158,7 @@ export class IntersectionExplorer {
     this.map.configure(settings);
     this.dialog.showModal();
     this.setLayout();
-    this.original();
+    this.original(anchor.cursor);
     if (anchor.isMapem) void this.requestLayout(anchor.packetId, anchor.index).then(result => {
       if (session !== this.session) return;
       this.baseLayout = result.layout;
@@ -146,6 +171,7 @@ export class IntersectionExplorer {
   dismiss(): void {
     this.session++;
     this.request++;
+    this.resetNavigation();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.playing = this.live = false;
@@ -169,6 +195,7 @@ export class IntersectionExplorer {
     this.previousTick = performance.now();
     if (!visible) {
       this.request++;
+      this.resetNavigation();
       this.polling = false;
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -182,12 +209,14 @@ export class IntersectionExplorer {
     if (this.anchor && this.visible && !this.polling && this.live && this.now() - this.loadedEnd >= 500_000) void this.load(true);
   }
 
-  private original(): void {
+  private original(at?: number): void {
     const anchor = this.anchor;
     if (!anchor) return;
     this.live = false;
     this.pause();
-    this.cursor = anchor.cursor ?? anchor.received;
+    this.resetNavigation();
+    if (!anchor.isMapem) this.station = anchor.station ?? undefined;
+    this.cursor = at ?? anchor.received;
     this.tie = this.cursor === anchor.received ? anchor.packetId : undefined;
     this.setWindow(this.cursor);
     void this.load();
@@ -207,6 +236,7 @@ export class IntersectionExplorer {
 
   private goLive(): void {
     this.pause();
+    this.resetNavigation();
     this.live = true;
     this.tie = undefined;
     this.cursor = this.now();
@@ -218,6 +248,7 @@ export class IntersectionExplorer {
     const start = Math.max(scope?.start_us ?? 0, Math.floor(this.windowStart / WINDOW_US) * WINDOW_US + direction * WINDOW_US);
     if (start >= Math.min(scope?.end_us ?? Infinity, this.now()) || start === this.windowStart) return;
     this.pause();
+    this.resetNavigation();
     this.live = false;
     this.tie = undefined;
     this.cursor = start;
@@ -226,6 +257,7 @@ export class IntersectionExplorer {
   }
 
   private scrubTo(at: number): void {
+    this.resetNavigation();
     const wasLive = this.live;
     this.cursor = Math.max(this.windowStart, at);
     this.tie = undefined;
@@ -239,12 +271,73 @@ export class IntersectionExplorer {
   }
 
   private playWindow(): void {
+    this.resetNavigation();
     this.live = false;
     this.tie = undefined;
     if (this.cursor >= this.windowEnd - 1) this.cursor = this.windowStart;
     this.playing = true;
     this.previousTick = performance.now();
     this.update();
+  }
+
+  private resetNavigation(): void {
+    this.navigation++;
+    this.seeking = false;
+    this.exhausted.clear();
+    this.stepNote.textContent = '';
+  }
+
+  private async stepReport(direction: Direction): Promise<void> {
+    const anchor = this.anchor;
+    if (!anchor || this.live || this.station == null || this.seeking || this.polling || this.exhausted.has(direction)) return;
+    this.pause();
+    const start = anchor.scope.start_us ?? 0;
+    const end = anchor.scope.end_us ?? Math.max(this.now() + 1, anchor.received + 1, this.cursor + 1);
+    const boundary = throughCursor(this.reports, this.cursor, this.tie);
+    // An anchored packet itself is excluded. In a gap, step to the nearest actual report.
+    const from = this.reports[boundary - 1];
+    const previousIndex = from?.received_us === this.cursor ? boundary - 2 : boundary - 1;
+    const local = this.reports[direction === 'previous' ? previousIndex : boundary];
+    if (local && !this.truncated && local.received_us >= start && local.received_us < end) {
+      this.selectReport(local);
+      return;
+    }
+    const request = ++this.navigation;
+    this.seeking = true;
+    this.stepNote.textContent = t('loading');
+    this.update();
+    try {
+      const cursor: Cursor = [this.cursor, this.tie ?? (direction === 'previous' && from?.received_us === this.cursor
+        ? from.packet_id : MAX_PACKET_ID)];
+      const { adjacent } = await this.requestAdjacent({ packet_id: String(anchor.packetId), index: anchor.index,
+        sender: this.station, direction, cursor, start_us: start, end_us: end });
+      if (request !== this.navigation) return;
+      if (adjacent) this.selectReport(adjacent);
+      else if (adjacent === null) {
+        this.exhausted.add(direction);
+        this.stepNote.textContent = t(direction === 'previous' ? 'signalNoPreviousReport' : 'signalNoNextReport');
+      } else this.stepNote.textContent = t('invalidResponse');
+    } catch (error) {
+      if (request !== this.navigation) return;
+      if ((error as { code?: string })?.code === 'unauthorized') this.accessFailed();
+      else this.stepNote.textContent = errorText(error);
+    } finally {
+      if (request === this.navigation) {
+        this.seeking = false;
+        this.update();
+      }
+    }
+  }
+
+  private selectReport(report: Pick<SignalReport, 'packet_id' | 'received_us'>): void {
+    this.resetNavigation();
+    this.cursor = report.received_us;
+    this.tie = report.packet_id;
+    if (this.cursor < this.windowStart || this.cursor >= this.windowEnd ||
+        !this.reports.some(item => String(item.packet_id) === String(this.tie))) {
+      this.setWindow(this.cursor);
+      void this.load();
+    } else this.update();
   }
 
   private pause(): void { this.playing = false; }
@@ -295,6 +388,7 @@ export class IntersectionExplorer {
     if (since === undefined) {
       this.setReports([]);
       this.truncated = false;
+      this.lastContiguous = undefined;
     }
     this.error.textContent = since === undefined ? 'Loading signal reports…' : '';
     this.update();
@@ -311,18 +405,31 @@ export class IntersectionExplorer {
         cursor = page.cursor;
       } while (cursor && items.length < REPLAY_CAP);
       if (!page) return;
+      const limited = Boolean(cursor);
+      this.lastContiguous = items.at(-1);
+      const tie = this.tie;
+      if (limited && tie != null && !items.some(report => String(report.packet_id) === String(tie))) {
+        const at = this.cursor;
+        const pinned = await this.requestSignals({ packet_id: String(anchor.packetId), index: anchor.index,
+          start_us: start, end_us: end, sender: this.station, limit: 1, cursor: [at, String(BigInt(tie) - 1n)] });
+        if (request !== this.request) return;
+        const report = pinned.items[0];
+        if (report && String(report.packet_id) === String(tie) && this.tie === tie && this.cursor === at) {
+          items[items.length - 1] = report;
+        }
+      }
       this.serverClock = { at: page.server_time_us, tick: performance.now() };
       this.loadedEnd = end;
       const existing = since === undefined ? [] : this.reports.filter(report => report.received_us >= start - HOLD_US && report.received_us < since);
       this.setReports([...existing, ...items].slice(-REPLAY_CAP));
-      this.truncated ||= Boolean(cursor || existing.length + items.length > REPLAY_CAP);
+      this.truncated ||= limited || existing.length + items.length > REPLAY_CAP;
       const senders = [...new Set([...page.senders, ...(this.station == null ? [] : [this.station])])];
       const options: [string, string][] = [['', 'Choose sender'], ...senders.map(id => [String(id), `Station ${id}`] as [string, string])];
       this.sender.replaceChildren(...select(options).children);
       this.sender.value = this.station == null ? '' : String(this.station);
       this.senderField.hidden = !senders.length;
       this.heading.textContent ||= junctionName({ intersection_id: page.intersection_id });
-      this.error.textContent = this.truncated ? 'This history window was limited to 5,000 signal reports.' : '';
+      this.error.textContent = this.truncated ? t('signalWindowLimited') : '';
       this.drawEpoch = '';
     } catch (error) {
       if (request !== this.request) return;
@@ -441,7 +548,9 @@ export class IntersectionExplorer {
     const archivedMapAnchor = this.anchor.isMapem && this.tie === this.anchor.packetId && this.cursor === this.anchor.received;
     const layout = archivedMapAnchor ? this.baseLayout : matched ?? this.baseLayout;
     if (this.layout !== layout) {
-      if (this.layout && layout && this.layout.layout_key !== layout.layout_key) this.selection = undefined;
+      if (layout && this.selection && this.selection.type !== 'group' && this.selection.layoutKey !== layout.layout_key) {
+        this.selection = undefined;
+      }
       this.setLayout(layout);
     }
     this.source.textContent = latest ? [
@@ -450,7 +559,49 @@ export class IntersectionExplorer {
       source && !matched ? 'Layout unavailable or loading' : null,
       groups.size ? null : 'No report at the cursor',
     ].filter(Boolean).join(' · ') : this.senderField.hidden || this.station != null ? 'No report at the cursor' : 'Choose a SPATEM sender to replay';
-    this.renderGroups(groups, Boolean(matched && source?.layout_key === layout?.layout_key));
+    this.reportControls.hidden = this.forecast.root.hidden = this.live;
+    const suppressed = this.polling || this.seeking || this.station == null;
+    this.previousReport.disabled = this.exhausted.has('previous');
+    this.nextReport.disabled = this.exhausted.has('next');
+    this.previousReport.setAttribute('aria-disabled', String(suppressed || this.previousReport.disabled));
+    this.nextReport.setAttribute('aria-disabled', String(suppressed || this.nextReport.disabled));
+    const compatible = Boolean(matched && source?.layout_key === layout?.layout_key);
+    this.renderGroups(groups, compatible);
+    if (!this.live) this.renderPrediction(compatible);
+  }
+
+  private renderPrediction(compatible: boolean): void {
+    const anchor = this.anchor!;
+    const candidate = predictionAt(this.reports, this.cursor, this.tie);
+    const exact = candidate && String(candidate.packet_id) === String(this.tie) && candidate.received_us === this.cursor;
+    const packet = this.truncated && !exact && this.lastContiguous && this.cursor >= this.lastContiguous.received_us ? undefined : candidate;
+    const original = !anchor.isMapem && this.tie != null && String(this.tie) === String(anchor.packetId) &&
+      (anchor.station == null || this.station === anchor.station);
+    const report = original && (!packet || !packet.groups.length) ? this.originalSnapshot ?? packet : packet;
+    const selection = this.selection;
+    const links = compatible ? this.layout?.lanes.flatMap(lane => lane.connections) ?? [] : [];
+    const movement = selection?.type === 'movement' && links.includes(selection.id)
+      ? selection.id.signal_group : undefined;
+    const laneGroups = selection?.type === 'lane' ? [...new Set(links.filter(link =>
+      link.from_lane === selection.id || link.to_lane === selection.id).flatMap(link => link.signal_group == null ? [] : [link.signal_group]))] : [];
+    const selected = selection?.type === 'group' ? Number(selection.id) : movement ?? (laneGroups.length === 1 ? laneGroups[0] : undefined);
+    const gap = this.polling ? t('loading') : this.truncated ? this.error.textContent || t('signalTimelineGap')
+      : this.error.textContent || t('signalPredictionGap');
+    this.forecast.show(report, {
+      time: this.formatTime, locale: this.locale(), selected,
+      select: group => this.choose(selected === group && selection?.type === 'group' ? undefined : { type: 'group', id: group }),
+    }, gap);
+    // A selected lane can be linked to different movements. Expose all of their group choices.
+    let choices = this.reportControls.querySelector<HTMLElement>('.prediction-lane-groups');
+    if (!choices) {
+      choices = element('div', { className: 'prediction-lane-groups toolbar' });
+      this.reportControls.append(choices);
+    }
+    const key = laneGroups.length > 1 ? laneGroups.join('/') : '';
+    if (choices.dataset.groups === key) return;
+    choices.dataset.groups = key;
+    choices.replaceChildren(...(key ? [element('span', { text: t('signalGroupChoice') }), ...laneGroups.map(group =>
+      button(groupName(group), () => this.choose({ type: 'group', id: group }), 'quiet'))] : []));
   }
 
   private renderGroups(phases: Map<number, string>, compatible: boolean): void {
@@ -521,7 +672,7 @@ export class IntersectionExplorer {
       const state = phase(link);
       const info = state ? signalPhase(state) : undefined;
       const action = button(`Lane ${link.from_lane} → ${targetName(link)} · ${groupName(link.signal_group)}`,
-        () => this.choose({ type: 'movement', id: link }), 'quiet');
+        () => this.choose({ type: 'movement', id: link, layoutKey: layout?.layout_key }), 'quiet');
       if (prefix === 'diagram') {
         action.classList.add('diagram-link');
         const label = action.textContent!;
@@ -538,7 +689,7 @@ export class IntersectionExplorer {
         link.maneuvers.length ? element('small', { text: link.maneuvers.join(', ') }) : null);
     };
     this.lanes.replaceChildren(...(layout?.lanes.map((lane, index) => {
-      const action = button(laneName(lane), () => this.choose({ type: 'lane', id: lane.lane_id }), 'quiet');
+      const action = button(laneName(lane), () => this.choose({ type: 'lane', id: lane.lane_id, layoutKey: layout.layout_key }), 'quiet');
       action.dataset.movement = `lane/${index}`;
       action.setAttribute('aria-pressed', String(selected?.type === 'lane' && selected.id === lane.lane_id));
       return element('section', {}, action, element('p', { className: 'form-note', text: laneNotes(lane) }),

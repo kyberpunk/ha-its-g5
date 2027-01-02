@@ -422,3 +422,45 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 
 .full-trail-feedback { max-width:calc(100% - 24px); }
 .map-canvas:has(.full-trail-feedback:not([hidden])) > .map-feedback { bottom:76px; }
+
+.signal-predictions {
+  --prediction-columns: minmax(9rem, 1fr) minmax(6rem, 1fr) minmax(7rem, 0.8fr);
+  display: grid;
+  gap: 0.5rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.signal-predictions :is(h3, p, ul) { margin: 0; }
+.prediction-groups { list-style: none; padding: 0; }
+.prediction-axis, .prediction-row { display: grid; grid-template-columns: var(--prediction-columns); gap: 0.75rem; align-items: center; }
+.prediction-axis { color: var(--quiet); font-size: 0.85rem; }
+.prediction-ticks { display: flex; justify-content: space-between; }
+.prediction-row { padding: 0.25rem 0; border-top: 1px solid var(--line); }
+.prediction-label { display: flex; align-items: center; flex-wrap: wrap; column-gap: 0.5rem; }
+.prediction-label button { min-height: 36px; }
+.prediction-track { position: relative; display: block; min-width: 0; height: 0.8rem; border-radius: 0.25rem; background: var(--line); }
+.prediction-band {
+  position: absolute;
+  height: 100%;
+  color: var(--accent-strong);
+  background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 5px);
+  border-inline: 1px solid currentColor;
+  box-sizing: border-box;
+}
+.prediction-tick { position: absolute; width: 3px; inset-block: -0.15rem; background: var(--accent-strong); outline: 1px solid var(--surface); }
+.prediction-detail { display: grid; gap: 0.4rem; padding: 0.65rem; background: var(--fill); border-radius: 0.5rem; }
+.prediction-detail button { justify-self: start; }
+.prediction-detail ol { padding-inline-start: 1.5rem; }
+.prediction-detail summary { cursor: pointer; }
+.junction-replay .signal-predictions { margin-top: 0.75rem; }
+@media (max-width: 600px) {
+  .signal-predictions { --prediction-columns: minmax(0, 1fr) auto; }
+  .prediction-axis { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
+  .prediction-row { gap: 0.35rem 0.6rem; padding-block-end: 0.65rem; }
+  .prediction-track { grid-column: 1 / -1; grid-row: 2; }
+  .prediction-estimate { text-align: end; }
+  .prediction-label button { min-height: 44px; }
+}
+.timeline-predictions { margin-block: 0.75rem; }
+.timeline-predictions .signal-predictions { padding: 0.5rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.junction-replay [aria-disabled=true] { opacity: .53; cursor: default; }

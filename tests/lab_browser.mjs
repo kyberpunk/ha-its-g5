@@ -264,8 +264,25 @@ try {
   await phonePanel.getByRole("button", { name: "Original bytes", exact: true }).click();
   const download = await downloadPromise;
   assert.equal((await readFile(await download.path())).toString("hex"), session.restart_sample.raw_hex);
+  const recorded = session.restart_spatem;
+  await phone.goto(`${origin}/its-g5/packet/${recorded.id}`);
+  const signalPacket = phonePanel.getByRole("dialog", { name: `Packet ${recorded.id}` });
+  await signalPacket.getByText("Change likely in 12 s", { exact: true }).waitFor();
+  await signalPacket.getByRole("button", { name: "Explore group on layout", exact: true }).click();
+  const recording = phonePanel.getByRole("dialog", { name: "Intersection Explorer" });
+  const prediction = recording.locator(".signal-predictions");
+  await prediction.getByText("Change likely in 12 s", { exact: true }).waitFor();
+  await recording.getByRole("button", { name: "Next report", exact: true }).click();
+  await prediction.getByText(`Packet #${recorded.revised}`, { exact: false }).waitFor();
+  await prediction.getByText("Change likely in 11 s", { exact: true }).waitFor();
+  await recording.getByRole("button", { name: "Next report", exact: true }).click();
+  await prediction.getByText(`Packet #${recorded.missing}`, { exact: false }).waitFor();
+  await prediction.getByText("No timing sent", { exact: true }).waitFor();
+  await recording.getByRole("button", { name: "Original report", exact: true }).click();
+  await prediction.getByText("Change likely in 12 s", { exact: true }).waitFor();
+  await phone.screenshot({ path: out("recorded-predictions.png") });
   assert.deepEqual(pageErrors, [], socketErrors.join(", "));
-  console.log("Intersection Explorer, refreshed IVIM captures, native maps, and mobile byte downloads passed.");
+  console.log("Intersection Explorer, recorded SPATEM predictions, refreshed IVIM captures, native maps, and mobile byte downloads passed.");
   console.log(JSON.stringify({ mapReadyAfterLoginMs: mapReadyMs, mobilePacketReadyMs: packetReadyMs }));
 } catch (error) {
   if (ownerPage) await ownerPage.screenshot({ path: out("browser-failure.png") }).catch(() => undefined);

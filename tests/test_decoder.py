@@ -77,8 +77,9 @@ def test_map_event_and_requestor_provenance(samples):
     spat = decode(samples["spatem"])
     assert spat["locations"] == []
     assert spat["references"] == [{"kind": "intersection", "region": 3, "intersection_id": 2501,
-                                     "revision": 4, "signal_groups": [1],
-                                     "signal_states": [{"group": 1, "phase": "protected-Movement-Allowed"}]}]
+                                     "revision": 4, "signal_groups": [1], "signal_clock": {"status": [0, 16]},
+                                     "signal_states": [{"group": 1, "phase": "protected-Movement-Allowed",
+                                                        "timing": {"reason": "missing_clock"}}]}]
     srem = decode(samples["srem"])
     assert srem["locations"][0]["role"] == "station"
     ssem = decode(samples["ssem"])
@@ -208,7 +209,7 @@ def test_capture_trailer_keeps_the_bounded_message(samples, kind, trailer_length
         assert result[key] == original[key]
     assert result["frame_length"] == len(frame_bytes)
     assert _index_tree(result["tree"])["captureTrailer"]["value"] == trailer.hex()
-    assert decode(frame_bytes + trailer, include_tree=False) == {**{key: value for key, value in result.items() if key != "intersection_layouts"}, "tree": []}
+    assert decode(frame_bytes + trailer, include_tree=False) == {**{key: value for key, value in result.items() if key not in {"intersection_layouts", "signal_details"}}, "tree": []}
 
 
 def test_spatem_reports_the_first_phase_per_group_and_keeps_intersections_separate(samples):
@@ -226,8 +227,9 @@ def test_spatem_reports_the_first_phase_per_group_and_keeps_intersections_separa
     result = decode(frame(2004, schema.to_uper(value)))
     assert result["state"] == "complete"
     assert [reference["signal_states"] for reference in result["references"]] == [
-        [{"group": 1, "phase": "protected-Movement-Allowed"}, {"group": 3, "phase": "dark"}],
-        [{"group": 1, "phase": "permissive-clearance"}],
+        [{"group": 1, "phase": "protected-Movement-Allowed", "timing": {"reason": "missing_clock"},
+          "next_phase": "stop-And-Remain"}, {"group": 3, "phase": "dark", "timing": {"reason": "phase_unavailable"}}],
+        [{"group": 1, "phase": "permissive-clearance", "timing": {"reason": "missing_timing"}}],
     ]
 
 
@@ -258,7 +260,7 @@ def test_metadata_only_and_concurrent_reads(samples):
         actual = list(threads.map(decode, payloads))
     assert actual == expected
     for payload, result in zip(payloads, actual, strict=True):
-        assert decode(payload, include_tree=False) == {**{key: value for key, value in result.items() if key != "intersection_layouts"}, "tree": []}
+        assert decode(payload, include_tree=False) == {**{key: value for key, value in result.items() if key not in {"intersection_layouts", "signal_details"}}, "tree": []}
     assert samples["signed-digest"] == samples["duplicate"]
     assert decode(samples["unknown"])["error"] == "unsupported_btp_port"
 

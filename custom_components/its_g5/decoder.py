@@ -1,6 +1,7 @@
 """Bounded ITS-G5 frame parsing and facilities dissection for the binary profile."""
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
 from threading import Lock
@@ -9,8 +10,9 @@ from zlib import crc32
 from .decoder_fields import field, group, has_unknown, project
 from .ivim import project_ivim
 from .mapem import intersections as mapem_intersections
+from .spatem import project_spatem
 
-DECODER_VERSION = "1.0.7"
+DECODER_VERSION = "1.0.8"
 _LINK_IEEE80211 = 105
 _MAX_FRAME_BYTES = 16384
 _CAPTURE_TRAILER_LENGTHS = (8, 12)
@@ -431,16 +433,16 @@ def _extract_metadata(kind, decoded, result, include_tree):
         if layouts:
             result["intersection_layouts"] = layouts
     elif kind == "SPATEM":
-        for intersection in decoded["spat"]["intersections"]:
-            movements = intersection["states"]
-            # The first movement event reports the phase at transmission. Later events are predictions.
-            signal_states = [
-                {"group": movement["signalGroup"], "phase": movement["state-time-speed"][0]["eventState"]}
-                for movement in movements
-            ]
+        intersections = decoded["spat"]["intersections"]
+        identities = Counter((item["id"].get("region"), item["id"]["id"]) for item in intersections)
+        for index, intersection in enumerate(intersections):
+            identity = intersection["id"].get("region"), intersection["id"]["id"]
+            states, clock, details = project_spatem(intersection, full=include_tree, ambiguous=identities[identity] > 1)
             references.append(_intersection(intersection, revision=intersection["revision"],
-                                            signal_groups=[state["group"] for state in signal_states],
-                                            signal_states=signal_states))
+                                            signal_groups=[state["group"] for state in states],
+                                            signal_states=states, signal_clock=clock))
+            if include_tree:
+                result.setdefault("signal_details", {})[str(index)] = details
     elif kind == "SREM":
         message = decoded["srm"]
         vector = message["requestor"].get("position", {})

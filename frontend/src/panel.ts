@@ -66,6 +66,7 @@ class ItsG5Panel extends HTMLElement {
     (path, signal) => this.hassState!.fetchWithAuth(path, { signal }),
     (id, index) => this.call<LayoutReport>('intersection', { packet_id: String(id), index }),
     values => this.call<SignalWindow>('intersection_signals', values),
+    values => this.call('intersection_signals', values),
     at => this.replayTime(at), () => this.hassState?.language, () => {
       this.surfaces.close('intersection');
       this.clearLaneSelection();
@@ -981,7 +982,7 @@ class ItsG5Panel extends HTMLElement {
     const detail = `${coordinates} · ${provenance} · ${enumText(point.security)}`;
     const row = element('article', { className: 'pick-row' }, showHeading ? element('h3', { text: this.markerHeading(point) }) : null,
       element('p', {}, reportGlyph(point), subtitle), summary ? element('strong', { text: summary }) : null, element('p', { className: 'form-note', text: detail, title: this.time(point.received_us) }),
-      point.message_type === 'SPATEM' ? signalGroups(point.signal_intersections) : null);
+      point.message_type === 'SPATEM' ? signalGroups(point.signal_intersections, undefined, this.hassState?.language) : null);
     const actions = element('div', { className: 'toolbar pick-actions' }, button(t('open'), () => this.openPacket(point.packet_id), 'primary'));
     if (point.message_type === 'SPATEM' && point.station_id != null && point.intersection_id != null) {
       const intersection: TimelineIntersection = { intersection_id: point.intersection_id, region: point.region ?? null };
@@ -1017,7 +1018,7 @@ class ItsG5Panel extends HTMLElement {
     if (point.message_type === 'MAPEM' && point.mapem?.[0] || point.message_type === 'SPATEM' && point.index != null) {
       actions.append(button('Explore intersection', () => this.openIntersection({
         id: point.packet_id, received_us: point.received_us, receiver: point.receiver,
-        message_type: point.message_type ?? undefined, mapem: point.mapem,
+        message_type: point.message_type ?? undefined, station_id: point.station_id, mapem: point.mapem, signal_intersections: point.signal_intersections,
       }, point.mapem?.[0]?.index ?? point.index!)));
     }
     const source = point.source_packet_id;
@@ -1084,7 +1085,7 @@ class ItsG5Panel extends HTMLElement {
       element('div', { className: 'row-body' }, element('strong', { text: summary ?? (packet.summary || label) }),
         element('p', { text: `${this.receiver(packet.receiver)} · ${label} · ${this.time(packet.received_us)}` }),
         summary && packet.error ? element('p', { text: packet.error.replaceAll('_', ' ') }) : null,
-        packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id) : null,
+        packet.message_type === 'SPATEM' ? signalGroups(packet.signal_intersections, id, this.hassState?.language) : null,
         (packet.mapem?.length ?? 0) > 1 ? details('Intersections', element('ul', { className: 'intersection-lanes' },
           ...packet.mapem!.map(entry => element('li', { text: `${junctionName(entry)} · ${junctionCounts(entry, this.hassState?.language)}` })))) : null),
       element('span', { className: 'chip', text: enumText(packet.state) }), this.fullTrailButton(packet, packet.id), inspect);
@@ -1129,7 +1130,7 @@ class ItsG5Panel extends HTMLElement {
       element('div', { className: 'row-body' }, element('strong', { text: label }), element('p', { text: summary ? `${t('latestReport')} · ${summary}` : row.summary || '' }),
         summary && row.error ? element('p', { text: row.error.replaceAll('_', ' ') }) : null,
         element('p', { text: t('dateTime', { start: this.time(row.first_received_us), end: this.time(row.last_received_us) }) }),
-        row.message_type === 'SPATEM' ? signalGroups(row.signal_intersections, key) : null),
+        row.message_type === 'SPATEM' ? signalGroups(row.signal_intersections, key, this.hassState?.language) : null),
       element('span', { className: 'chip', text: `${t('count')} ${row.count}` }));
     const expansion = element('div', { className: 'group-expansion' });
     const show = button(t('showGroup'), () => {
@@ -1189,11 +1190,14 @@ class ItsG5Panel extends HTMLElement {
       this.timeline.dismiss();
       opener()?.focus({ preventScroll: true });
     });
-    this.timeline.open(row, label, filters, value => this.time(value), value => clock.format(value / 1000), intersection,
-      (packet, entry, cursor, group) => this.openIntersection(packet, entry, cursor, group));
+    this.timeline.open(row, label, filters, value => this.replayTime(value), value => clock.format(value / 1000), intersection,
+      (packet, entry, cursor, group) => this.openIntersection(packet, entry, cursor, group, {
+        ...filters, start_us: Math.max(filters.start_us ?? 0, row.first_received_us),
+        end_us: Math.min(filters.end_us ?? Infinity, row.last_received_us + 1),
+      }), this.hassState?.language);
   }
 
-  private openIntersection(packet: Packet, index: number, cursor?: number, group?: number): void {
+  private openIntersection(packet: Packet, index: number, cursor?: number, group?: number, scope = this.effectiveFilters()): void {
     const opener = this.root.activeElement;
     this.surfaces.open('intersection', () => {
       this.intersectionExplorer.dismiss();
@@ -1201,7 +1205,8 @@ class ItsG5Panel extends HTMLElement {
     });
     this.intersectionExplorer.open({
       packetId: packet.id, index, received: packet.received_us, isMapem: packet.message_type === 'MAPEM',
-      cursor, group, scope: this.effectiveFilters(), name: packet.mapem?.find(entry => entry.index === index)?.name ?? undefined,
+      cursor, group, station: packet.station_id, snapshot: packet.signal_intersections?.find((entry, ordinal) => (entry.index ?? ordinal) === index),
+      scope, name: packet.mapem?.find(entry => entry.index === index)?.name ?? undefined,
     }, this.status?.settings ?? {});
   }
 
@@ -1319,7 +1324,7 @@ class ItsG5Panel extends HTMLElement {
         time: value => this.time(value), receiver: receiver => this.receiver(receiver), download: (ids, format) => this.download(ids, format),
         language: this.hassState?.language, canNotify: this.hassState?.user?.is_admin === true,
         destinations: () => this.destinations(), notify: (packetId, destination) => this.call('notify', { packet_id: String(packetId), destination }),
-        explore: (report, index) => this.openIntersection(report, index),
+        explore: (report, index, group) => this.openIntersection(report, index, undefined, group),
         link: packetId => this.packetLink(packetId), open: packetId => this.openPacket(packetId),
       }));
     }, error => {

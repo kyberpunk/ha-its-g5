@@ -9,7 +9,9 @@ function compareId(a: Id, b: Id): number {
   return x === y ? 0 : x < y ? -1 : 1;
 }
 
-export function throughCursor(reports: SignalReport[], at: number, anchor?: Id): number {
+type PacketPosition = Pick<SignalReport, 'packet_id' | 'received_us'>;
+
+export function throughCursor(reports: PacketPosition[], at: number, anchor?: Id): number {
   let left = 0;
   let right = reports.length;
   while (left < right) {
@@ -20,6 +22,11 @@ export function throughCursor(reports: SignalReport[], at: number, anchor?: Id):
     } else right = middle;
   }
   return left;
+}
+
+export function predictionAt<T extends PacketPosition>(reports: T[], at: number, anchor?: Id): T | undefined {
+  const report = reports[throughCursor(reports, at, anchor) - 1];
+  return report && at < report.received_us + HOLD_US ? report : undefined;
 }
 
 export function signalAt(reports: SignalReport[], at: number, anchor?: Id) {

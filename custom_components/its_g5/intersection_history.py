@@ -74,11 +74,7 @@ def _match(reports, sources):
             report["source"] = {key: chosen[key] for key in ("packet_id", "index", "layout_key", "station_id")}
 
 
-def signal_window(db, packet_id, index, start, end, station, limit, cursor, since=None):
-    if not 0 <= start < end or end - start > WINDOW_US:
-        raise ValueError("Choose a signal window of up to 60 seconds.")
-    if since is not None and not start <= since < end:
-        raise ValueError("The live increment must be inside the signal window.")
+def _anchor(db, packet_id, index):
     anchor = db.execute("""
         SELECT p.receiver, p.received_us, p.message_type, p.station_id, r.region, r.intersection_id
         FROM packets p LEFT JOIN packet_references r
@@ -89,6 +85,33 @@ def signal_window(db, packet_id, index, start, end, station, limit, cursor, sinc
         raise FileNotFoundError
     if anchor["intersection_id"] is None or anchor["message_type"] not in ("MAPEM", "SPATEM"):
         raise ValueError("This packet has no matching intersection entry.")
+    return anchor
+
+
+def adjacent_signal(db, packet_id, index, start, end, station, cursor, direction):
+    """Seek directly across minute boundaries and gaps using the archive tuple order."""
+    if not 0 <= start < end:
+        raise ValueError("Choose a valid recording interval.")
+    anchor = _anchor(db, packet_id, index)
+    sender = station if station is not None else anchor["station_id"] if anchor["message_type"] == "SPATEM" else None
+    if sender is None:
+        return None
+    operator, order = ("<", "DESC") if direction == "previous" else (">", "ASC")
+    row = db.execute("""
+        SELECT p.id AS packet_id, p.received_us
+        """ + _SIGNAL_WINDOW + f"""
+        AND p.station_id = ? AND (p.received_us, p.id) {operator} (?, ?)
+        ORDER BY p.received_us {order}, p.id {order} LIMIT 1
+        """, (anchor["receiver"], start, end, anchor["intersection_id"], anchor["region"], sender, *cursor)).fetchone()
+    return dict(row) if row else None
+
+
+def signal_window(db, packet_id, index, start, end, station, limit, cursor, since=None):
+    if not 0 <= start < end or end - start > WINDOW_US:
+        raise ValueError("Choose a signal window of up to 60 seconds.")
+    if since is not None and not start <= since < end:
+        raise ValueError("The live increment must be inside the signal window.")
+    anchor = _anchor(db, packet_id, index)
     receiver, region, intersection = (anchor[key] for key in ("receiver", "region", "intersection_id"))
     args = (receiver, max(0, start - HOLD_US), end, intersection, region)
     senders = [row[0] for row in db.execute(
@@ -113,8 +136,10 @@ def signal_window(db, packet_id, index, start, end, station, limit, cursor, sinc
             first, last = [(item["received_us"], item["packet_id"]) for item in (items[0], items[-1])]
             _match(items, _sources(db, receiver, region, intersection, first, last))
             for report in items:
-                report["groups"] = json.loads(report.pop("fields"))["signal_states"] if report["entries"] == 1 else []
-                del report["entries"]
+                fields = json.loads(report.pop("fields"))
+                report["groups"] = fields["signal_states"] if report.pop("entries") == 1 else []
+                if clock := fields.get("signal_clock"):
+                    report["clock"] = clock
             if len(rows) > limit:
                 next_cursor = last
     return {"items": items, "cursor": next_cursor, "senders": senders, "sender": chosen,

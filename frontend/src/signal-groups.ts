@@ -1,5 +1,6 @@
 import { SignalIntersection } from './contracts';
 import { element } from './dom';
+import { predictionText } from './signal-timing';
 import { t } from './strings';
 
 const categories = {
@@ -35,7 +36,7 @@ export function signalIntersectionName(intersection: Pick<SignalIntersection, 'i
     : t('signalRegionalIntersection', { region: intersection.region, id: intersection.intersection_id });
 }
 
-export function signalGroups(intersections?: SignalIntersection[], rowKey?: string): HTMLElement {
+export function signalGroups(intersections?: SignalIntersection[], rowKey?: string, locale?: string): HTMLElement {
   if (!intersections?.some(intersection => intersection.groups.length)) {
     return element('p', { className: 'form-note', text: t('signalPacketEmpty') });
   }
@@ -47,11 +48,14 @@ export function signalGroups(intersections?: SignalIntersection[], rowKey?: stri
     const items = groups.map(group => {
       const { category, label } = signalPhase(group.phase);
       counts[category]++;
+      const estimate = predictionText(group.timing, locale);
       return element('li', { className: `signal-state signal-${category}`,
-        text: `${t('signalGroup', { group: group.group })} · ${label}` });
+        text: `${t('signalGroup', { group: group.group })} · ${label}${estimate === '—' ? '' : ` · ${estimate}`}` });
     });
     return element('section', { className: 'signal-intersection' },
-      element('strong', { text: signalIntersectionName(intersection) }), element('ul', {}, ...items));
+      element('strong', { text: signalIntersectionName(intersection) }),
+      groups.some(group => group.timing) ? element('p', { className: 'form-note', text: t('signalAtReport') }) : null,
+      element('ul', {}, ...items));
   });
   const count = Object.values(counts).reduce((sum, value) => sum + value, 0);
   const badges = (Object.keys(categories) as Category[]).filter(category => counts[category]).map(category =>

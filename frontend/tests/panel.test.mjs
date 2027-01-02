@@ -66,6 +66,9 @@ const signalReports = [
   { intersection_id: 42, region: 3, groups: [{ group: 2, phase: 'protected-Movement-Allowed' }, { group: 1, phase: 'stop-And-Remain' }] },
   { intersection_id: 43, region: 3, groups: [{ group: 1, phase: 'dark' }] },
 ];
+if (scenario.has('timeline-timing')) {
+  signalReports[0].groups[0].timing = { earliest_ms: 9000, likely_ms: 12000, latest_ms: 15000 };
+}
 const derived = { ...intersection, packet_id: '4', message_type: 'SPATEM', latitude: 50.09, region: 3, role: 'intersection', derived: true,
   source_packet_id: '3', signal_intersections: signalReports.slice(0, 1) };
 const testSummary = { index: 0, region: 3, intersection_id: 42, revision: 4, name: '<img> Test Junction',
@@ -80,6 +83,29 @@ const mapemPacket = { ...packet, id: '3', message_type: 'MAPEM', received_us: ge
   intersection_layouts: [testLayout], locations: [intersection] };
 const testSignals = [1, 2, 6].map((offset, index) => ({ packet_id: String(800 + index), received_us: geometryTime + offset * 1e6,
   revision: 4, station_id: 53, groups: [{ group: 1, phase: index === 1 ? 'protected-Movement-Allowed' : 'stop-And-Remain' }],
+  source: { packet_id: '3', index: 0, layout_key: 'fixture', station_id: 7 } }));
+const predictionTime = geometryTime + 2e6;
+const forecastGroup = { group: 1, phase: 'protected-Movement-Allowed', next_phase: 'protected-clearance',
+  timing: { earliest_ms: 9000, likely_ms: 12000, latest_ms: 15000 } };
+const forecastGroups = [forecastGroup, ...Array.from({ length: 14 }, (_, index) => ({
+  group: index + 2, phase: index % 2 ? 'permissive-Movement-Allowed' : 'stop-And-Remain',
+  timing: { earliest_ms: 5000 + index * 1000, latest_ms: 7000 + index * 1000 },
+}))];
+const forecastPacket = { ...packet, id: '9007199254741001', message_type: 'SPATEM', station_id: 53,
+  receiver: 'test-receiver', received_us: predictionTime, signal_intersections: [{
+    intersection_id: 42, region: 3, index: 0, revision: 4, groups: forecastGroups, clock: { moy: 2153, ms_in_minute: 10000 },
+  }], signal_details: { 0: [{ group: 1, events: [
+    { phase: forecastGroup.phase, marks: { minEndTime: 31990, likelyTime: 32020, maxEndTime: 32050, confidence: 5 } },
+    { phase: forecastGroup.next_phase },
+  ] }] } };
+const forecastReports = [
+  { packet_id: forecastPacket.id, received_us: predictionTime, groups: forecastGroups },
+  { packet_id: '9007199254741002', received_us: predictionTime, groups: [{ ...forecastGroup,
+    timing: { earliest_ms: 8000, likely_ms: 11000, latest_ms: 14000 } }] },
+  { packet_id: '9007199254741003', received_us: predictionTime + 65e6, groups: [
+    { group: 2, phase: 'stop-And-Remain', timing: { reason: 'missing_timing' } },
+  ] },
+].map(report => ({ ...report, revision: 4, station_id: 53, entry: 0, clock: forecastPacket.signal_intersections[0].clock,
   source: { packet_id: '3', index: 0, layout_key: 'fixture', station_id: 7 } }));
 const signalPacket = { ...packet, id: derived.packet_id, message_type: 'SPATEM', summary: 'Synthetic signal timing',
   signal_intersections: signalReports };
@@ -228,7 +254,21 @@ const hass = {
         ? [{ ...group, ...iviPacket, message_types: ['IVIM'] }].filter(row => matchesIvi(row, request.filters))
         : [{ ...group, position: packet.locations[0], message_types: ['CAM'] }] };
       case 'its_g5/intersection': return { packet_id: '3', layout: testLayout };
-      case 'its_g5/intersection_signals': return { items: testSignals.filter(report => report.received_us >= request.start_us - 2e6 && report.received_us < request.end_us), sender: 53, senders: [53], server_time_us: Date.now() * 1000, intersection_id: 42, region: 3 };
+      case 'its_g5/intersection_signals': {
+        const reports = scenario.has('forecast') ? forecastReports : testSignals;
+        const compare = report => report.received_us - request.cursor[0] ||
+          (BigInt(report.packet_id) === BigInt(request.cursor[1]) ? 0 : BigInt(report.packet_id) < BigInt(request.cursor[1]) ? -1 : 1);
+        if (request.direction) {
+          const scoped = reports.filter(report => report.received_us >= request.start_us && report.received_us < request.end_us);
+          return { adjacent: (request.direction === 'previous' ? scoped.findLast(report => compare(report) < 0)
+            : scoped.find(report => compare(report) > 0)) ?? null };
+        }
+        const items = reports.filter(report => report.received_us >= request.start_us - 2e6 && report.received_us < request.end_us
+          && (!request.cursor || compare(report) > 0));
+        const count = scenario.has('forecast') ? 1 : items.length;
+        return { items: items.slice(0, count), sender: 53, senders: [53], server_time_us: Date.now() * 1000,
+          intersection_id: 42, region: 3, cursor: items.length > count ? [items[0].received_us, items[0].packet_id] : null };
+      }
       case 'its_g5/cam_trail':
         if (scenario.has('delay-full-trail')) await new Promise(resolve => { finishFullTrail = resolve; });
         if (request.cursor) return {
@@ -240,6 +280,7 @@ const hass = {
           segments: [[[50.075, 14.412], [50.077, 14.42]]],
         };
       case 'its_g5/detail':
+        if (scenario.has('forecast') && request.packet_id === forecastPacket.id) return forecastPacket;
         if (scenario.has('ivim') && iviPackets.some(row => row.id === request.packet_id)) {
           return iviPackets.find(row => row.id === request.packet_id);
         }
@@ -646,7 +687,6 @@ test('SPATEM phases and timeline are visible in overlapping map reports and pack
     assert.equal(await marker.getByText('Intersection 43 · Region 3', { exact: true }).count(), 0);
     await marker.getByRole('button', { name: 'Inspect packet' }).click();
     const inspector = page.getByRole('dialog', { name: 'Packet 4' });
-    await inspector.getByText('3 reported groups', { exact: true }).click();
     await inspector.getByText('Intersection 43 · Region 3', { exact: true }).waitFor();
     await inspector.getByRole('button', { name: 'Close packet inspector' }).click();
     await inspector.waitFor({ state: 'hidden' });
@@ -1140,5 +1180,81 @@ test('IVIM reference points and inspector support keyboard, touch and literal Un
       assert.equal(await dialog.getByRole('heading', { name: 'Coordinates' }).count(), 0);
       await page.close();
     }
+  });
+});
+
+test('recorded predictions preserve packet snapshots through ties, gaps, layout selection and a changed clock', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true, colorScheme: 'dark' });
+    await page.goto(url + '/its-g5/packet/9007199254741001?grid&forecast');
+    const inspector = page.getByRole('dialog', { name: 'Packet 9007199254741001' });
+    const row = inspector.locator('.prediction-row').filter({ has: page.getByRole('button', { name: 'Group 1', exact: true }) });
+    await row.getByText('Likely in 12 s · 9–15 s', { exact: true }).waitFor();
+    assert.equal(await inspector.locator('.prediction-row').count(), 15);
+    assert.equal(await inspector.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth), true);
+    await page.setViewportSize({ width: 900, height: 900 });
+    assert.equal(await inspector.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth), true);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await row.getByRole('button', { name: 'Group 1', exact: true }).click();
+    await inspector.getByText('Change likely in 12 s', { exact: true }).waitFor();
+    await inspector.getByText('Timing details', { exact: true }).click();
+    await inspector.getByText('Confidence code', { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: 'Explore group on layout' }).click();
+    const explorer = page.getByRole('dialog', { name: 'Intersection Explorer' });
+    const forecast = explorer.locator('.signal-predictions');
+    await forecast.getByText(/Packet #9007199254741001/).waitFor();
+    await forecast.getByText('Change likely in 12 s', { exact: true }).waitFor();
+    await page.clock.setFixedTime(new Date(Date.now() + 366 * 86_400_000));
+    await explorer.getByRole('button', { name: 'Next report' }).click();
+    await forecast.getByText(/Packet #9007199254741002/).waitFor();
+    await forecast.getByText('Change likely in 11 s', { exact: true }).waitFor();
+    const scrub = explorer.getByRole('slider', { name: 'Replay cursor' });
+    const seek = ms => scrub.evaluate((input, value) => {
+      input.value = String(value); input.dispatchEvent(new Event('input'));
+    }, ms);
+    await seek(8000);
+    await forecast.getByText('Change likely in 11 s', { exact: true }).waitFor();
+    await seek(9000);
+    await forecast.getByText(/Gap in recording/).waitFor();
+    await explorer.getByRole('button', { name: 'Next report' }).click();
+    await forecast.getByText(/Packet #9007199254741003/).waitFor();
+    await forecast.getByText('Group 1 is absent from this packet.').waitFor();
+    await forecast.getByRole('button', { name: 'Group 2', exact: true }).click();
+    await forecast.getByText('No timing sent', { exact: true }).waitFor();
+    await explorer.getByRole('button', { name: 'Next report' }).click();
+    await explorer.getByText('End of selected recording.').waitFor();
+    assert.equal(await explorer.getByRole('button', { name: 'Next report' }).isDisabled(), true);
+    await explorer.getByRole('button', { name: 'Original report' }).click();
+    await forecast.getByText(/Packet #9007199254741001/).waitFor();
+    await forecast.getByRole('button', { name: 'Group 1', exact: true }).click();
+    await forecast.getByText('Change likely in 12 s', { exact: true }).waitFor();
+    await explorer.getByRole('button', { name: 'Go live' }).click();
+    await forecast.waitFor({ state: 'hidden' });
+    await page.close();
+  });
+});
+
+test('the signal timeline switches to predictions at the same recording cursor', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 800 } });
+    await page.goto(url + '?grid&signals&timeline-timing');
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages' }).click();
+    await page.getByRole('button', { name: 'Signal timeline', exact: true }).click();
+    const timeline = page.getByRole('dialog', { name: 'Signal timeline' });
+    const slider = timeline.getByRole('slider', { name: /Read phases at/ });
+    const at = await slider.getAttribute('aria-valuetext');
+    await timeline.getByRole('button', { name: 'Predictions at report', exact: true }).click();
+    const forecast = timeline.locator('.timeline-predictions').filter({ hasText: 'Intersection 42 · Region 3' });
+    await forecast.getByText('Likely in 12 s · 9–15 s', { exact: true }).waitFor();
+    assert.equal(await slider.getAttribute('aria-valuetext'), at);
+    await forecast.getByRole('button', { name: 'Group 2', exact: true }).click();
+    await forecast.getByText('Change likely in 12 s', { exact: true }).waitFor();
+    await timeline.getByRole('button', { name: 'Phase history', exact: true }).click();
+    assert.equal(await slider.getAttribute('aria-valuetext'), at);
+    await timeline.getByRole('button', { name: 'Predictions at report', exact: true }).click();
+    await forecast.getByText('Change likely in 12 s', { exact: true }).waitFor();
+    await slider.press('Home');
+    await forecast.getByText('No report at this point in the recording.', { exact: true }).waitFor();
+    await page.close();
   });
 });

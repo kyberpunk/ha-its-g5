@@ -145,7 +145,7 @@ class TestArchive(unittest.TestCase):
     def test_signal_reports_are_scoped_to_the_packet_and_map_intersection(self):
         stops = [{"group": 1, "phase": "stop-And-Remain"}]
         greens = [{"group": 1, "phase": "protected-Movement-Allowed"}]
-        reports = [{"region": 3, "intersection_id": key, "groups": groups, "index": index}
+        reports = [{"region": 3, "intersection_id": key, "groups": groups, "index": index, "revision": 4}
                    for index, (key, groups) in enumerate(((21, stops), (22, greens), (23, stops)))]
         self.sample(10, station=100, message="MAPEM", locations=[
             {"role": "intersection", "region": 3, "intersection_id": key, "revision": 4,
@@ -332,6 +332,69 @@ class TestArchive(unittest.TestCase):
         self.assertEqual(self.archive.detail(old_failure)["payload"], captured)
         self.assertEqual(self.archive.detail(old_failure)["error"], "unrecognized_capture_trailer")
         self.assertTrue(all(row["signal_intersections"] for row in self.archive.query({"message_type": "SPATEM"})["items"]))
+
+    def test_prediction_upgrade_preserves_packet_bytes_and_restarts_pending_refresh(self):
+        from tools.fixtures import frame, timed_spatem
+
+        captured = frame(2004, timed_spatem())
+        self.archive.close()
+        self.path = Path(self.directory.name) / "before_prediction_index.sqlite3"
+        with patch("custom_components.its_g5.archive._MIGRATIONS", _MIGRATIONS[:10]):
+            self.open_archive()
+            packets = self.archive.insert_many((self.record(10, payload=captured), self.record(20, payload=captured)))
+            old = decode(captured, include_tree=False)
+            old["version"] = "1.0.7"
+            reference, = old["references"]
+            reference.pop("signal_clock")
+            state, = reference["signal_states"]
+            state.pop("timing")
+            state.pop("next_phase")
+            for packet in packets:
+                self.archive.save_decode(packet, old)
+            before = encode_pcap([self.archive.detail(packet) for packet in packets])
+            self.archive.close()
+
+        self.open_archive()
+        self.assertEqual(self.archive._db.execute("PRAGMA user_version").fetchone()[0], 11)
+        pending = self.archive.pending()
+        self.assertEqual([row["id"] for row in pending], list(packets))
+        self.archive.save_decode(packets[0], decode(captured, include_tree=False))
+        self.archive.close()
+        self.open_archive()
+        self.assertEqual([row["id"] for row in self.archive.pending()], [packets[1]])
+        self.archive.save_decode(packets[1], decode(captured, include_tree=False))
+        self.assertFalse(self.archive.pending())
+        self.assertEqual(encode_pcap([self.archive.detail(packet) for packet in packets]), before)
+        self.assertEqual(self.archive.receivers()[0]["packet_count"], 2)
+        replay = self.archive.intersection_signals(packets[0], 0, 0, 21, None, 1, None)
+        report, = replay["items"]
+        point = self.archive.groups({"message_type": "SPATEM"})["items"][0]["signal_intersections"][0]
+        self.assertEqual(report["clock"], point["clock"])
+        self.assertEqual(report["groups"], point["groups"])
+        self.assertEqual(report["groups"][0]["timing"]["likely_ms"], 12000)
+        self.assertEqual(replay["cursor"], (10, packets[0]))
+
+    def test_adjacent_report_seeks_across_gaps_and_keeps_scope(self):
+        reference = {"kind": "intersection", "region": None, "intersection_id": 1, "revision": 4,
+                     "signal_states": [{"group": 1, "phase": "stop-And-Remain"}]}
+        def spat(at, **options):
+            return self.sample(at, message="SPATEM", references=[options.pop("reference", reference)], **options)
+
+        original = spat(60_000_000)
+        tied = spat(60_000_000)
+        spat(61_000_000, station=321)
+        spat(62_000_000, receiver="south")
+        spat(63_000_000, reference={**reference, "region": 0})
+        spat(64_000_000, reference={**reference, "intersection_id": 2})
+        distant = spat(180_000_000)
+
+        def seek(at, packet, direction, end=200_000_000):
+            return self.archive.adjacent_signal(original, 0, 60_000_000, end, None, (at, packet), direction)
+        self.assertEqual(seek(60_000_000, original, "next")["packet_id"], tied)
+        self.assertEqual(seek(60_000_000, tied, "next")["packet_id"], distant)
+        self.assertEqual(seek(180_000_000, distant, "previous")["packet_id"], tied)
+        self.assertIsNone(seek(60_000_000, original, "previous"))
+        self.assertIsNone(seek(60_000_000, tied, "next", end=180_000_000))
 
     def test_cam_upgrade_preserves_captures_across_restarts_and_deletion(self):
         frames = {label: payload for _, label, payload in fixtures()}

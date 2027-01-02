@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .const import PAGE_LIMIT
-from .intersection_history import signal_window
+from .intersection_history import adjacent_signal, signal_window
 from .message_summary import message_summary
 from .native_locations import DAY_US, MOBILE_STATION_TYPES, SECOND_US, Locations, distance_squared
 
@@ -53,9 +53,16 @@ _V9_DECODE_REFRESH = f"""
     )
 """
 
-_NEEDS_DECODE_REFRESH = f"""
+_V10_DECODE_REFRESH = f"""
     ({_V9_DECODE_REFRESH}) OR (
         version = '1.0.6' AND message_type = 'IVIM' AND state IN ('complete', 'partial')
+    )
+"""
+
+_NEEDS_DECODE_REFRESH = f"""
+    ({_V10_DECODE_REFRESH}) OR (
+        version IN ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5', '1.0.6', '1.0.7')
+        AND message_type = 'SPATEM' AND state IN ('complete', 'partial')
     )
 """
 
@@ -208,6 +215,10 @@ _MIGRATIONS = (
     """,
     f"""
     DROP INDEX packets_decode_refresh;
+    CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_V10_DECODE_REFRESH};
+    """,
+    f"""
+    DROP INDEX packets_decode_refresh;
     CREATE INDEX packets_decode_refresh ON packets(id) WHERE {_NEEDS_DECODE_REFRESH};
     """,
 )
@@ -247,7 +258,8 @@ def _signal_intersections(packet_id, message_type, matching=""):
     return f"""
         CASE WHEN {message_type} = 'SPATEM' THEN (
             SELECT json_group_array(json_object(
-                'intersection_id', r.intersection_id, 'region', r.region, 'index', r.ordinal, 'groups', r.fields -> '$.signal_states'
+                'intersection_id', r.intersection_id, 'region', r.region, 'index', r.ordinal, 'revision', r.revision,
+                'groups', r.fields -> '$.signal_states', 'clock', r.fields -> '$.signal_clock'
             ) ORDER BY r.ordinal)
             FROM packet_references r
             WHERE r.packet_id = {packet_id} AND r.kind = 'intersection'
@@ -261,6 +273,9 @@ def _unpack_signals(rows):
         if reports := row.pop("signal_intersections", None):
             reports = json.loads(reports)
             if reports:
+                for report in reports:
+                    if report["clock"] is None:
+                        del report["clock"]
                 row["signal_intersections"] = reports
     return rows
 
@@ -646,6 +661,9 @@ class Archive:
 
     def intersection_signals(self, packet_id, index, start, end, station, limit, cursor, since=None):
         return signal_window(self._db, packet_id, index, start, end, station, _limit(limit), cursor, since)
+
+    def adjacent_signal(self, packet_id, index, start, end, station, cursor, direction):
+        return adjacent_signal(self._db, packet_id, index, start, end, station, cursor, direction)
 
     def native_locations(self, settings, now_us):
         """Reconcile recent projected metadata without loading the captured frames."""

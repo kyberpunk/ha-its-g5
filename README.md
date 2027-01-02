@@ -127,7 +127,9 @@ Open **Explore intersection** from either report. Select a lane, movement or sig
 
 An archived report opens at its MQTT reception time. Scrub or play the signal window, select a playback speed, or move to the earlier or later minute. **Go live** follows incoming reports. **Original report** returns to the archived starting point. Explorer colors movements only when it can match the signal report to an earlier layout for the same receiver, intersection and revision. Phases expire after two seconds, or sooner if the reported state or layout changes. When the source is missing or ambiguous, the signal reports remain available and the movements stay neutral.
 
-SPATEM rows show compact phase counts. Expand the summary for the group IDs and reported states. **Signal timeline** remains available from SPATEM map reports and grouped rows. From the timeline you can open the intersection with its current cursor and a selected group.
+SPATEM rows show compact phase counts. Expand the summary to read each group’s phase and any reported timing estimate. Open a recorded packet, or choose **Predictions at report** in the **Signal timeline**, to see what the sender predicted for each group. The striped band shows the earliest-to-latest window. The tick marks the most likely or scheduled change. Select a group for the next predicted phase and, when explicitly supported by the report, time to green. All estimates are relative to when the sender generated that packet. If the sender’s clock or timing is missing, Explorer still shows the reported phase.
+
+Use **Previous report** and **Next report** in Intersection Explorer to step through the selected recording. While scrubbing, a forecast remains visible for up to two seconds after reception. **Original report** returns to the exact packet you opened. Exploring the same packet again gives the same estimate, even if your cursor moves within that report’s two-second window.
 
 ![SPATEM signal timeline showing one minute of reported phases for 15 signal groups at intersection 442](docs/screenshots/spatem-timeline.png)
 

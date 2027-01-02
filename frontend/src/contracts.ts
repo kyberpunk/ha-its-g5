@@ -118,13 +118,44 @@ export interface Packet extends MessageMetadata {
   link_type?: number | null;
   frame_length?: number | null;
   signal_intersections?: SignalIntersection[];
+  signal_details?: Record<string, SignalTimingDetail[]>;
 }
 
 export interface SignalIntersection {
   index?: number;
   intersection_id: number;
   region: number | null;
-  groups: { group: number; phase: string }[];
+  revision?: number;
+  clock?: SignalClock;
+  groups: SignalGroup[];
+}
+
+export interface SignalClock {
+  moy?: number;
+  ms_in_minute?: number;
+  status?: [number, number];
+}
+
+export interface SignalTiming {
+  earliest_ms?: number;
+  likely_ms?: number;
+  latest_ms?: number;
+  reason?: string;
+  likely_reason?: string;
+  latest_reason?: string;
+}
+
+export interface SignalGroup {
+  group: number;
+  phase: string;
+  timing?: SignalTiming;
+  next_phase?: string;
+  next_green?: SignalTiming & { phase: string };
+}
+
+export interface SignalTimingDetail {
+  group: number;
+  events: { phase: string; marks?: Record<string, number> }[];
 }
 
 export interface FieldNode {
@@ -335,7 +366,9 @@ export interface SignalReport {
   received_us: number;
   revision: number;
   station_id: number;
-  groups: SignalIntersection['groups'];
+  entry?: number;
+  clock?: SignalClock;
+  groups: SignalGroup[];
   source?: LayoutSource;
   reason?: string;
 }

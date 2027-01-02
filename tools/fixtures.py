@@ -136,6 +136,21 @@ def _spatem(*, revision=4, group=1, phase="protected-Movement-Allowed", station=
     })
 
 
+def timed_spatem(*, millisecond=10_000, with_timing=True, group_count=1):
+    """Encode the recorded-prediction vector and same-phase revisions."""
+    events = [{"eventState": "protected-Movement-Allowed"}, {"eventState": "protected-clearance"}]
+    if with_timing:
+        events[0]["timing"] = {"minEndTime": 31990, "likelyTime": 32020, "maxEndTime": 32050, "confidence": 5}
+        events[1]["timing"] = {"minEndTime": 32050, "maxEndTime": 32100}
+    return ITS_IS.SPATEM_PDU_Descriptions.SPATEM.to_uper({
+        "header": _header(4, 12310),
+        "spat": {"intersections": [{
+            "id": INTERSECTION, "revision": 4, "status": (0, 16), "moy": 2153, "timeStamp": millisecond,
+            "states": [{"signalGroup": group, "state-time-speed": events} for group in range(1, group_count + 1)],
+        }]},
+    })
+
+
 def replay_frames():
     """Deterministic MAPEM revision and SPATEM phase sequence, separate from default counts."""
     return [
