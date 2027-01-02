@@ -227,7 +227,7 @@ summary > .signal-state { margin-inline-end:4px; padding:0 5px; background:var(-
 .signal-dark::before { background:transparent; border:1px solid var(--quiet); }
 .signal-intersection { margin-block:5px; padding-inline-start:8px; border-inline-start:1px solid var(--line); }
 .signal-intersection ul { display:flex; flex-wrap:wrap; gap:3px 11px; margin:3px 0; padding:0; list-style:none; }
-[data-traffic-color=cam],.legend [data-glyph=heading] { --traffic-color:var(--accent-strong); }
+[data-traffic-color=cam],.legend [data-glyph=car] { --traffic-color:var(--accent-strong); }
 [data-traffic-color=roadside],.legend [data-glyph=roadside] {
   --traffic-color:light-dark(var(--ha-color-teal-40,#08756e),var(--ha-color-teal-70,#84d5ca));
 }

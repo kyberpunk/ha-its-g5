@@ -412,7 +412,7 @@ class ItsG5Panel extends HTMLElement {
     this.legend.hidden = true;
     this.trailLegend.hidden = true;
     const keys = [
-      ['heading', t('legendMobile')], ['roadside', t('legendRsu')], ['mapem', 'MAPEM layout'],
+      ['car', t('legendMobile')], ['roadside', t('legendRsu')], ['mapem', 'MAPEM layout'],
       ['spatem', 'SPATEM signals'], ['event', t('event')], ['ivim', t('iviReference')],
     ] as const;
     this.legend.append(...keys.map(([kind, label]) => {

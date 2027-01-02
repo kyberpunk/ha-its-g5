@@ -9,7 +9,7 @@ export const en = {
   security: 'Security', state: 'Decode state', signed_unverified: 'Signed · unverified',
   unsigned: 'Unsigned', indeterminate: 'Indeterminate', unsupported: 'Unsupported',
   pending: 'Pending', complete: 'Complete', partial: 'Partial', malformed: 'Malformed',
-  mapMode: 'Map mode', legend: 'Legend', legendMobile: 'Mobile station', legendRsu: 'Roadside unit',
+  mapMode: 'Map mode', legend: 'Legend', legendMobile: 'CAM station · type icon and heading when reported', legendRsu: 'Roadside unit',
   activeFilters: 'Filters ({count})', closeFilters: 'Close filters', drawerExpand: 'Expand packet drawer',
   drawerCollapse: 'Collapse packet drawer', closeMapDetails: 'Close map details',
   searchMarkers: 'Find a report', noMarkerMatches: 'No matching reports.', positionCount: '{count} positions',

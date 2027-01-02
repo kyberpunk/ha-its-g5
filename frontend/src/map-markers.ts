@@ -10,6 +10,16 @@ const SIZE = 36;
 const SYMBOLS = {
   station: 'M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z',
   heading: 'M12 3 6 19l6-3 6 3-6-16Z',
+  pedestrian: 'M12 5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm-4 8 2-4 3-2 2 4 3 2m-5-6-2 7 4 3 1 4m-5-7-2 4-3 3',
+  bicycle: 'M8 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm14 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM5 16l4-7 4 7H5m8 0 3-9h3M7 9h4',
+  motorcycle: 'M7 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm15 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5 16l3-5h6l2-4h3m-3 0 3 9M8 16h5l3-4',
+  car: 'M5 10 7 5h10l2 5m-14 0h14l2 2v6H3v-6Zm1 8v2m12-2v2M6.5 14h1m9 0h1',
+  bus: 'M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v13H5Zm0 7h14M7 18v3m10-3v3M8 15h.5m7 0h.5M9 6h6',
+  'light-truck': 'M3 9h9l3 3h4l2 2v4h-3M3 9v9h3m4 0h4m-4 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm8 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  'heavy-truck': 'M2 5h12v10H2Zm12 3h4l4 4v5h-3m-5-2v2h1M2 15v2h3m4 0h5m-5 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  trailer: 'M3 6h13v11h-4m-4 0H3Zm13 8h5m-9 3a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  'special-vehicle': 'M3 9h10l3 3h3l2 3v3h-3m-4 0h-4m-4 0H3Zm7 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm8 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 9V6h5v3M10.5 4v.1',
+  tram: 'M8 5h8l2 2v9H6V7Zm-2 7h12M9 8h6M9 16l-3 5m9-5 3 5M8 19h8m-6-14 4-3',
   roadside: 'M12 14v7m-3 0h6M9 10a3 3 0 0 1 6 0 3 3 0 1 1-6 0Zm-3 5a8 8 0 0 1 0-10m12 0a8 8 0 0 1 0 10',
   mapem: 'M8 21V13C8 10 5 7 3 6M12 21V3M16 21V13C16 10 19 7 21 6',
   spatem: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 7h.01M12 12h.01M12 17h.01',
@@ -18,6 +28,20 @@ const SYMBOLS = {
 };
 
 type Kind = keyof typeof SYMBOLS;
+
+const CAM_GLYPHS: Readonly<Partial<Record<number, Kind>>> = {
+  1: 'pedestrian',
+  2: 'bicycle',
+  3: 'motorcycle',
+  4: 'motorcycle',
+  5: 'car',
+  6: 'bus',
+  7: 'light-truck',
+  8: 'heavy-truck',
+  9: 'trailer',
+  10: 'special-vehicle',
+  11: 'tram',
+};
 
 type MarkerSet = {
   keys: Set<string>;
@@ -36,8 +60,18 @@ function markerKind(point: Observation): Kind {
   if (point.role === 'event') return 'event';
   if (point.role === 'intersection') return 'mapem';
   if (Number(point.station_type) === 15) return 'roadside';
-  return point.heading != null && Number.isFinite(point.heading) ? 'heading' : 'station';
+  const cam = camGlyph(point);
+  return cam ?? (hasHeading(point.heading) ? 'heading' : 'station');
 }
+
+function camGlyph(point: Observation): Kind | undefined {
+  return point.message_type === 'CAM' ? CAM_GLYPHS[Number(point.station_type)] : undefined;
+}
+
+function hasHeading(heading?: number | null): heading is number {
+  return heading != null && Number.isFinite(heading);
+}
+
 
 function observationKey(point: Observation): string {
   return point.marker_key ?? JSON.stringify([point.packet_id, point.receiver, point.role, point.region, point.intersection_id,
@@ -160,7 +194,9 @@ export class TrafficMarkers {
     const first = entry.points[0];
     const kind = markerKind(first);
     const count = entry.points.length;
-    const name = kind === 'ivim' ? t('iviReference') : kind === 'station' || kind === 'heading' ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
+    const cam = camGlyph(first);
+    const mobile = cam != null || kind === 'station' || kind === 'heading';
+    const name = kind === 'ivim' ? t('iviReference') : mobile ? t('stationPosition') : kind === 'roadside' ? t('roadsidePosition') : kind === 'event' ? t('event') : kind === 'spatem' ? 'Signal phases' : 'Intersection layout';
     const countLabel = clustered ? truncated ? 'loadedObservations' : 'cluster' : truncated ? 'loadedPositions' : 'positionCount';
     const paired = pairedLabel(entry.points);
     const label = count > 1
@@ -172,7 +208,7 @@ export class TrafficMarkers {
       : `${kind}/${color}/${first.heading}/${first.derived}`;
     entry.control.title = label;
     entry.control.setAttribute('aria-label', label);
-    entry.control.classList.toggle('is-aging', live && count === 1 && (kind === 'heading' || kind === 'station') &&
+    entry.control.classList.toggle('is-aging', live && count === 1 && mobile &&
       Date.now() - first.received_us / 1000 > 30_000);
     if (style === entry.style) return;
     entry.style = style;
@@ -190,9 +226,17 @@ export class TrafficMarkers {
     const badge = document.createElement('span');
     badge.className = 'marker-count';
     badge.textContent = `${count}${truncated ? '+' : ''}`;
-    entry.control.replaceChildren(...(paired
+    const children: (Node | string)[] = paired
       ? [markerIcon('mapem'), markerIcon('spatem'), ...(count > 2 || truncated ? [badge] : [])]
-      : [count > 1 ? badge.textContent : markerIcon(kind, first.heading)]));
+      : [count > 1 ? badge.textContent : markerIcon(kind, first.heading)];
+    if (count === 1 && cam && hasHeading(first.heading)) {
+      const heading = document.createElement('span');
+      heading.className = 'cam-marker-bearing';
+      heading.setAttribute('aria-hidden', 'true');
+      heading.style.transform = `rotate(${first.heading}deg)`;
+      children.push(heading);
+    }
+    entry.control.replaceChildren(...children);
 
   }
 

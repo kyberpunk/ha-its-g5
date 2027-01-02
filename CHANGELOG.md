@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show CAM station-type icons and heading pointers on the Explorer map.
+
 - Explore recorded SPATEM predictions by signal group, including reported change windows, likely times, and explicitly timed future green phases. Step between archived reports in Intersection Explorer and return to the exact original packet.
 - Index predictions for retained SPATEM packets in background batches while preserving the original captures and reception times.
 

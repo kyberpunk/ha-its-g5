@@ -165,6 +165,11 @@ if (scenario.has('palette')) points.splice(0, points.length, ...palettePackets.s
   role: report.message_type === 'DENM' ? 'event' : report.message_type === 'IVIM' ? 'ivi_reference' : 'station',
   longitude: 14.40 + index * 0.015,
 })));
+if (scenario.has('cam-icons')) points.splice(0, points.length, ...[5, 6, 11, 10, 7, 8, 2, 0, 15].map((station_type, index) => ({
+  ...observation, packet_id: String(400 + index), station_id: 400 + index, station_type,
+  longitude: 14.35 + index * 0.02, heading: index === 1 || index === 7 ? 84 : null,
+  received_us: observation.received_us - (index === 1 ? 31e6 : 0),
+})));
 if (scenario.has('friendly')) points.splice(0, points.length,
   { ...observation, cam: friendlyBus.cam, station_type: friendlyBus.station_type },
   { ...hazard, latitude: observation.latitude, longitude: observation.longitude, packet_id: roadworks.id, denm: roadworks.denm });
@@ -1255,6 +1260,31 @@ test('the signal timeline switches to predictions at the same recording cursor',
     await forecast.getByText('Change likely in 12 s', { exact: true }).waitFor();
     await slider.press('Home');
     await forecast.getByText('No report at this point in the recording.', { exact: true }).waitFor();
+    await page.close();
+  });
+});
+
+test('CAM map markers show reported vehicle types without losing heading or stale-position styling', async () => {
+  await runBrowser(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+    await page.goto(url + '?grid&cam-icons');
+    await page.getByRole('button', { name: 'Fit points', exact: true }).click();
+    const marker = label => page.getByRole('button', { name: new RegExp(label) });
+    const types = [
+      ['Passenger car', 'car'], ['Bus', 'bus'], ['Tram', 'tram'], ['Special vehicle', 'special-vehicle'],
+      ['Light truck', 'light-truck'], ['Heavy truck', 'heavy-truck'], ['Cyclist', 'bicycle'],
+      ['Unknown station type', 'heading'], ['Roadside unit', 'roadside'],
+    ];
+    for (const [label, kind] of types) {
+      await marker(` · ${label} · `).locator(`svg[data-glyph="${kind}"]`).waitFor();
+    }
+    const bus = marker(' · Bus · ');
+    assert.match(await bus.getAttribute('class'), /is-aging/);
+    assert.equal(await bus.locator('.cam-marker-bearing').evaluate(node => node.style.transform), 'rotate(84deg)');
+    assert.equal(await bus.locator('svg').evaluate(node => node.style.transform), '');
+    assert.equal(await marker(' · Tram · ').locator('.cam-marker-bearing').count(), 0);
+    await bus.click();
+    await page.locator('.pick').locator('svg[data-glyph="bus"]').waitFor();
     await page.close();
   });
 });
